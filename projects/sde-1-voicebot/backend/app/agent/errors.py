@@ -25,3 +25,17 @@ class WorkflowPolicyError(ValueError):
 
 class TransientToolError(Exception):
     """A tool failure that may succeed on retry (only for idempotent tools)."""
+
+
+class SafeToolError(Exception):
+    """A tool refused or failed with a code and message that are safe to show.
+
+    The executor reports ``code`` and ``message`` instead of the generic
+    ``WORKFLOW_TOOL_FAILED`` (for example ``BROWSER_NOT_CONNECTED`` or
+    ``CLOSE_APP_PROTECTED``). Never put user data or exception text in them.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message

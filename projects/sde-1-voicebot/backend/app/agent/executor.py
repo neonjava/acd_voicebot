@@ -22,7 +22,7 @@ from typing import Literal
 from app.agent import tools
 from app.agent.approvals import ApprovalSource
 from app.agent.checkpoint import WorkflowStore
-from app.agent.errors import TransientToolError, WorkflowPolicyError
+from app.agent.errors import SafeToolError, TransientToolError, WorkflowPolicyError
 from app.agent.plan_validation import execution_order
 from app.agent.state_machine import transition
 from app.contracts.common import ErrorEnvelope, WorkflowState
@@ -465,10 +465,11 @@ def _execute_once(
         approval = approval_by_step.get(step.step_id)
         status: StepStatus
         output = ""
+        safe_error: SafeToolError | None = None
         if _approval_expired(approval, clock):
             status = "expired"
         else:
-            status, output = _run_step(
+            status, output, safe_error = _run_step(
                 step,
                 audit=audit,
                 approval=approval,
@@ -512,18 +513,20 @@ def _execute_once(
                 outputs=outputs,
             )
         timed_out = status == "timeout"
+        if safe_error is not None:
+            code, message = safe_error.code, safe_error.message
+        elif timed_out:
+            code, message = "WORKFLOW_STEP_TIMEOUT", "The workflow step timed out."
+        else:
+            code, message = "WORKFLOW_TOOL_FAILED", "The workflow step failed."
         return _result(
             plan,
             transition(running, WorkflowState.failed),
             audit,
             outputs=outputs,
             error=ErrorEnvelope(
-                code="WORKFLOW_STEP_TIMEOUT" if timed_out else "WORKFLOW_TOOL_FAILED",
-                message_safe_for_user=(
-                    "The mock workflow step timed out."
-                    if timed_out
-                    else "The mock workflow step failed."
-                ),
+                code=code,
+                message_safe_for_user=message,
                 retryable=False,
                 correlation_id=correlation_id,
                 details_redacted={"step_id": step.step_id},
@@ -588,8 +591,12 @@ def _run_step(
     max_retries: int,
     cancellation: CancellationToken | None,
     invoker: ToolInvoker | None,
-) -> tuple[StepStatus, str]:
-    """Return ("ok", output) or (failure status, "")."""
+) -> tuple[StepStatus, str, SafeToolError | None]:
+    """Return ("ok", output, None) or (failure status, "", safe error or None).
+
+    A ``SafeToolError`` is a deliberate refusal (not connected, protected
+    process): it is never retried and its code reaches the user.
+    """
     policy = tools.get_policy(step.tool_name)
     call = invoker if invoker is not None else tools.invoke_tool
     attempt = 0
@@ -609,7 +616,10 @@ def _run_step(
                     cancellation,
                 )
         except _StepCancelled:
-            return "interrupted", ""
+            return "interrupted", "", None
+        except SafeToolError as refusal:
+            audit.record("step_failed", step_id=step.step_id, attempt=str(attempt))
+            return "failed", "", refusal
         except TimeoutError:
             failure = "timeout"
         except TransientToolError:
@@ -625,7 +635,7 @@ def _run_step(
 
         if failure is None:
             audit.record("step_succeeded", step_id=step.step_id, attempt=str(attempt))
-            return "ok", output
+            return "ok", output, None
 
         audit.record(
             "step_timed_out" if failure == "timeout" else "step_failed",
@@ -634,11 +644,11 @@ def _run_step(
         )
         retryable = failure in {"timeout", "transient"} and policy.idempotent
         if not retryable or attempt > max_retries:
-            return ("timeout" if failure == "timeout" else "failed"), ""
+            return ("timeout" if failure == "timeout" else "failed"), "", None
         if cancellation is not None and cancellation.cancelled:
-            return "cancelled", ""
+            return "cancelled", "", None
         if _approval_expired(approval, clock):
-            return "expired", ""
+            return "expired", "", None
         audit.record("step_retried", step_id=step.step_id, attempt=str(attempt + 1))
 
 
