@@ -44,7 +44,7 @@ _LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
 _HOSTNAME_RE = re.compile(rf"{_LABEL}(?:\.{_LABEL})*\.?")
 _EXPLICIT_URL_RE = re.compile(r"https://[^\s'\"<>]+", re.IGNORECASE)
 _DOMAIN_TOKEN_RE = re.compile(
-    r"\b([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:com|org|net|edu|gov|io|dev|in|co))\b",
+    r"\b((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|dev|in|co))\b",
     re.IGNORECASE,
 )
 

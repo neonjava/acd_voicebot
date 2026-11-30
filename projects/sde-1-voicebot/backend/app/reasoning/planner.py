@@ -75,16 +75,15 @@ _BROWSER_LEAD = re.compile(
 )
 _BROWSER_ACTION_HINT = re.compile(
     r"\b(?:and\s+(?:play|show|click|open|check|find|fill|type|submit|select|"
-    r"watch|scroll|login|log\s+in|sign\s+in)|college\s+portal)\b",
+    r"watch|scroll|login|log\s+in|sign\s+in))\b",
     re.IGNORECASE,
 )
 _BROWSER_EXPLICIT_URL = re.compile(r"https://[^\s'\"<>]+", re.IGNORECASE)
 _BROWSER_DOMAIN = re.compile(
-    r"\b([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:com|org|net|edu|gov|io|dev|in|co))\b",
+    r"\b((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|dev|in|co))\b",
     re.IGNORECASE,
 )
 _SITE_START_URLS: tuple[tuple[str, str], ...] = (
-    ("college portal", "https://portal.college.edu/"),
     ("youtube", "https://www.youtube.com/"),
     ("github", "https://github.com/"),
 )
