@@ -1,0 +1,33 @@
+{
+  "description": "Synthetic capture scripts (no recordings). Each segment is [kind, ms]: silence = zero PCM, wake = the mock wake marker, speech = the deterministic mock pattern. Expected values are the reported CaptureStatus states and the SpeechEvent kinds.",
+  "cases": [
+    {
+      "id": "wake-then-utterance-then-timeout",
+      "config": {"silence_timeout_ms": 200, "speech_end_silence_ms": 100},
+      "script": [["silence", 100], ["wake", 40], ["speech", 200], ["silence", 600]],
+      "expected_states": ["listening", "capturing", "listening"],
+      "expected_event_kinds": ["wake", "speech_start", "speech_end"]
+    },
+    {
+      "id": "speech-without-wake-is-ignored",
+      "config": {"silence_timeout_ms": 200, "speech_end_silence_ms": 100},
+      "script": [["speech", 400], ["silence", 400]],
+      "expected_states": ["listening"],
+      "expected_event_kinds": []
+    },
+    {
+      "id": "wake-word-off-captures-everything",
+      "config": {"wake_required": false, "speech_end_silence_ms": 100},
+      "script": [["speech", 200], ["silence", 300], ["speech", 200], ["silence", 300]],
+      "expected_states": ["capturing"],
+      "expected_event_kinds": ["speech_start", "speech_end", "speech_start", "speech_end"]
+    },
+    {
+      "id": "two-wakes-two-utterances",
+      "config": {"silence_timeout_ms": 200, "speech_end_silence_ms": 100},
+      "script": [["wake", 40], ["speech", 200], ["silence", 600], ["wake", 40], ["speech", 200], ["silence", 600]],
+      "expected_states": ["listening", "capturing", "listening", "capturing", "listening"],
+      "expected_event_kinds": ["wake", "speech_start", "speech_end", "wake", "speech_start", "speech_end"]
+    }
+  ]
+}
