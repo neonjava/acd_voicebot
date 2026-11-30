@@ -783,7 +783,7 @@ async def browser_bridge_error_handler(
     request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
 
     status_code = status.HTTP_502_BAD_GATEWAY
-    if exc.code == "BROWSER_TIMEOUT":
+    if exc.code == "BROWSER_ACTION_TIMEOUT":
         status_code = status.HTTP_504_GATEWAY_TIMEOUT
     elif exc.code == "BROWSER_NOT_CONNECTED":
         status_code = status.HTTP_503_SERVICE_UNAVAILABLE

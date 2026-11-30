@@ -354,7 +354,12 @@ class BrowserActionPayload(ContractModel):
         json_schema_extra={
             "examples": [
                 {
-                    "action": {"type": "navigate", "url": "https://example.com"},
+                    "action": {
+                        "action_id": "act-1",
+                        "session_id": "session-demo",
+                        "kind": "navigate",
+                        "url": "https://example.com/",
+                    },
                     "ok": True,
                 }
             ]

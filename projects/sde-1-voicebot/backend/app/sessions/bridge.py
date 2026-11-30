@@ -30,7 +30,7 @@ class BrowserBridge:
     - Exactly one extension connection active per backend
     - First message must be hello with launch token (never logged)
     - Exactly one action in flight at a time
-    - 15s timeout yields BROWSER_TIMEOUT
+    - 15s timeout yields BROWSER_ACTION_TIMEOUT
     - Disconnect cancels in-flight actions safely
     - When disconnected, perform returns BROWSER_NOT_CONNECTED
     """
@@ -204,7 +204,7 @@ class BrowserBridge:
                     f"Browser action '{action.action_id}' "
                     f"timed out after {effective_timeout}s"
                 )
-                raise BrowserBridgeError("BROWSER_TIMEOUT", msg) from err
+                raise BrowserBridgeError("BROWSER_ACTION_TIMEOUT", msg) from err
             finally:
                 self._pending_action.pop(action.action_id, None)
 

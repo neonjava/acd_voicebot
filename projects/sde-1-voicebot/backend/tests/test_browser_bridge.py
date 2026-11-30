@@ -201,7 +201,7 @@ async def test_bridge_perform_action_and_result_routing(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_bridge_action_timeout_yields_browser_timeout(monkeypatch):
-    """Action exceeding timeout raises BrowserBridgeError with code BROWSER_TIMEOUT."""
+    """An action past the timeout raises BrowserBridgeError (BROWSER_ACTION_TIMEOUT)."""
     monkeypatch.setattr(settings, "launch_token", "secret-launch-token-123")
     bridge = BrowserBridge()
     ws = AsyncMockWebSocket()
@@ -222,7 +222,7 @@ async def test_bridge_action_timeout_yields_browser_timeout(monkeypatch):
     with pytest.raises(BrowserBridgeError) as exc_info:
         await bridge.perform(action, timeout_seconds=0.05)
 
-    assert exc_info.value.code == "BROWSER_TIMEOUT"
+    assert exc_info.value.code == "BROWSER_ACTION_TIMEOUT"
 
     ws.incoming.put_nowait(json.dumps({"type": "bye"}))
     await conn_task
