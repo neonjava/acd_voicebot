@@ -32,11 +32,15 @@ class TTSConfig:
     def from_env(cls) -> TTSConfig:
         """Resolve TTS configuration from environment variables."""
         raw_provider = os.getenv("TTS_PROVIDER", "mock").strip().lower()
-        provider: TTSProvider = "piper" if raw_provider == "piper" else "mock"
+        if raw_provider not in ("mock", "piper"):
+            raise ValueError(f"Unknown TTS provider '{raw_provider}'")
+        provider: TTSProvider = raw_provider  # type: ignore[assignment]
         voice = os.getenv("TTS_VOICE", "en_US-lessac-medium").strip()
 
-        raw_sr = os.getenv("TTS_SAMPLE_RATE")
-        sample_rate = int(raw_sr) if raw_sr and raw_sr.isdigit() else 16000
+        raw_sr = os.getenv("TTS_SAMPLE_RATE", "16000").strip()
+        if not raw_sr.isdigit():
+            raise ValueError("TTS_SAMPLE_RATE must be a positive integer")
+        sample_rate = int(raw_sr)
 
         cache_dir = os.getenv("TTS_CACHE_DIR")
         if not cache_dir:
