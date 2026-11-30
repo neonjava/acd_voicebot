@@ -84,3 +84,9 @@ Work only in this private repository. Do not access the original provider reposi
 PRs targeting `team/sde-1-voicebot` run backend lint, formatting and pytest. Once W6 adds `frontend/package.json`, CI also runs frontend tests and build; `npm ci` requires a committed lockfile. Backend checks require W5's `pyproject.toml`, `uv.lock`, and shared contracts, so W1-only PRs will show a dependency failure until W5's setup merges.
 
 For Codex review on every PR, connect this repository to Codex and enable **Automatic review** in [Codex code review settings](https://chatgpt.com/settings/code-review). The repository owner must configure that account setting. Until then, a contributor can comment `@codex review` on a PR and confirm Codex reacts and posts its review. CI checks remain required even when Codex reviews a PR.
+
+## Audio troubleshooting and the browser extension
+
+- Microphone problems (no device, permission denied, quiet input, Wayland/PipeWire, Windows privacy settings): see "Device troubleshooting" in `docs/w1.md`.
+- Browser extension (Chrome/Chromium, Manifest V3): `extension/`. How to install it, what it may do and its tests are in "Browser extension" in `docs/w1.md`.
+

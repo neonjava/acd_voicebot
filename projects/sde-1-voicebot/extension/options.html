@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Jarvis Co-pilot settings</title>
+    <style>
+      body { font: 14px system-ui, sans-serif; margin: 24px; max-width: 420px; }
+      label { display: block; margin: 12px 0 4px; }
+      input { width: 100%; padding: 6px; box-sizing: border-box; }
+      button { margin-top: 16px; padding: 6px 14px; }
+      p.note { color: #555; }
+    </style>
+  </head>
+  <body>
+    <h1>Jarvis Co-pilot</h1>
+    <p class="note">Jarvis prints the port and launch token when it starts. The extension only connects to 127.0.0.1.</p>
+    <label for="port">Port</label>
+    <input id="port" type="number" min="1" max="65535" value="8000" />
+    <label for="token">Launch token</label>
+    <input id="token" type="password" autocomplete="off" />
+    <button id="save" type="button">Save</button>
+    <p id="status" role="status"></p>
+    <script src="options.js"></script>
+  </body>
+</html>
