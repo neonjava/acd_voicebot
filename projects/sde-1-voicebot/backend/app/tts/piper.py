@@ -39,7 +39,6 @@ class PiperSynthesizer:
 
         try:
             # Lazy import to keep default install dependency-free
-            import piper  # noqa: F401
             from piper.voice import PiperVoice
         except ImportError as err:
             self._load_error = TTSUnavailableError(
@@ -91,23 +90,22 @@ class PiperSynthesizer:
 
         buffer = io.BytesIO()
         try:
+            # piper-tts >= 1.3 (the `tts` extra): synthesize_wav sets the WAV
+            # format and writes the frames.
             with wave.open(buffer, "wb") as wav_file:
-                voice.synthesize(text, wav_file)
+                voice.synthesize_wav(text, wav_file)
             wav_bytes = buffer.getvalue()
+            with wave.open(io.BytesIO(wav_bytes), "rb") as check_wav:
+                channels = check_wav.getnchannels()
+                sampwidth = check_wav.getsampwidth()
         except Exception as err:
-            if isinstance(err, (TTSTextTooLongError, TTSUnavailableError)):
-                raise
             raise TTSUnavailableError(
                 f"Piper synthesis failed: {type(err).__name__}"
             ) from err
 
-        # Verify output WAV specification (16-bit mono)
-        with wave.open(io.BytesIO(wav_bytes), "rb") as check_wav:
-            channels = check_wav.getnchannels()
-            sampwidth = check_wav.getsampwidth()
-            if channels != 1 or sampwidth != 2:
-                # Normalize if voice output differed
-                # Standard Piper models are 16-bit mono
-                pass
-
+        if channels != 1 or sampwidth != 2:
+            raise TTSUnavailableError(
+                f"Piper voice produced {channels}-channel {8 * sampwidth}-bit audio; "
+                "expected 16-bit mono."
+            )
         return wav_bytes
