@@ -1,0 +1,67 @@
+{
+  "description": "browser task succeeds",
+  "plan": {
+    "plan_id": "plan-r",
+    "session_id": "session-r",
+    "steps": [
+      {
+        "step_id": "browse",
+        "tool_name": "browser_task",
+        "arguments": {
+          "goal": "search lofi and play the first video",
+          "start_url": "https://www.youtube.com/"
+        },
+        "requires_approval": true,
+        "depends_on": []
+      }
+    ]
+  },
+  "approvals": [
+    {
+      "approval_id": "ap-browse",
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "step_id": "browse",
+      "status": "approved"
+    }
+  ],
+  "tool_script": {
+    "browser_task": "Played the first result."
+  },
+  "expected": {
+    "tool_calls": [
+      "browser_task"
+    ],
+    "result": {
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "state": "succeeded",
+      "outputs": {
+        "browse": "Played the first result."
+      },
+      "error": null,
+      "audit_events": [
+        {
+          "sequence": 0,
+          "kind": "approval_granted",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "browse",
+          "approval_id": "ap-browse",
+          "details_redacted": {}
+        },
+        {
+          "sequence": 1,
+          "kind": "step_succeeded",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "browse",
+          "approval_id": null,
+          "details_redacted": {
+            "attempt": "1"
+          }
+        }
+      ]
+    }
+  }
+}

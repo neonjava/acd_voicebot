@@ -1,0 +1,75 @@
+{
+  "description": "close app protected",
+  "plan": {
+    "plan_id": "plan-r",
+    "session_id": "session-r",
+    "steps": [
+      {
+        "step_id": "close",
+        "tool_name": "close_app",
+        "arguments": {
+          "app": "explorer"
+        },
+        "requires_approval": true,
+        "depends_on": []
+      }
+    ]
+  },
+  "approvals": [
+    {
+      "approval_id": "ap-close",
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "step_id": "close",
+      "status": "approved"
+    }
+  ],
+  "tool_script": {
+    "close_app": {
+      "safe_error": "CLOSE_APP_PROTECTED",
+      "message": "explorer is a protected system process."
+    }
+  },
+  "expected": {
+    "tool_calls": [
+      "close_app"
+    ],
+    "result": {
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "state": "failed",
+      "outputs": {},
+      "error": {
+        "code": "CLOSE_APP_PROTECTED",
+        "message_safe_for_user": "explorer is a protected system process.",
+        "retryable": false,
+        "correlation_id": "workflow-mock",
+        "details_redacted": {
+          "step_id": "close"
+        }
+      },
+      "audit_events": [
+        {
+          "sequence": 0,
+          "kind": "approval_granted",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "close",
+          "approval_id": "ap-close",
+          "details_redacted": {}
+        },
+        {
+          "sequence": 1,
+          "kind": "step_failed",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "close",
+          "approval_id": null,
+          "details_redacted": {
+            "attempt": "1"
+          }
+        }
+      ]
+    }
+  }
+}

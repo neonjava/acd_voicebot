@@ -1,0 +1,61 @@
+{
+  "description": "rejected runs nothing",
+  "plan": {
+    "plan_id": "plan-r",
+    "session_id": "session-r",
+    "steps": [
+      {
+        "step_id": "browse",
+        "tool_name": "browser_task",
+        "arguments": {
+          "goal": "buy the headphones",
+          "start_url": "https://shop.example.com/"
+        },
+        "requires_approval": true,
+        "depends_on": []
+      }
+    ]
+  },
+  "approvals": [
+    {
+      "approval_id": "ap-browse",
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "step_id": "browse",
+      "status": "rejected"
+    }
+  ],
+  "tool_script": {},
+  "expected": {
+    "tool_calls": [],
+    "result": {
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "state": "cancelled",
+      "outputs": {},
+      "error": null,
+      "audit_events": [
+        {
+          "sequence": 0,
+          "kind": "approval_rejected",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "browse",
+          "approval_id": "ap-browse",
+          "details_redacted": {}
+        },
+        {
+          "sequence": 1,
+          "kind": "workflow_cancelled",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": null,
+          "approval_id": null,
+          "details_redacted": {
+            "reason": "approval_not_granted"
+          }
+        }
+      ]
+    }
+  }
+}
