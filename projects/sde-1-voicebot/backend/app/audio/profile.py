@@ -10,9 +10,11 @@ file or network is used.
 
 import argparse
 import array
+import gc
 import statistics
 import time
 import tracemalloc
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -32,25 +34,51 @@ PATTERN: tuple[tuple[str, int], ...] = (
 )
 
 
-class PatternMic(MockAudioDevice):
-    """Mock microphone that loops ``PATTERN`` forever, one segment per read."""
+def segment_pcm(kind: str, duration_ms: int) -> bytes:
+    """Synthetic PCM for one segment kind: silence, wake (marker) or speech."""
+    if kind == "wake":
+        return make_wake_pcm(duration_ms=duration_ms)
+    if kind == "speech":
+        return make_fake_pcm(duration_ms=duration_ms)
+    return bytes(duration_ms * 32)
 
-    def __init__(self) -> None:
+
+class PatternMic(MockAudioDevice):
+    """Mock microphone playing a pattern by time position, not by read count.
+
+    Each read returns the next ``duration_ms`` of the (looping) pattern, so how
+    the caller slices its reads never shifts the pattern.
+    """
+
+    def __init__(
+        self, pattern: Sequence[tuple[str, int]] = PATTERN, *, loop: bool = True
+    ) -> None:
         super().__init__()
-        self.index = 0
+        self.pattern = tuple(pattern)
+        self.loop = loop
+        self.position_ms = 0
+
+    def _kind_at(self, ms: int) -> str:
+        total = sum(d for _k, d in self.pattern)
+        if self.loop:
+            ms %= total
+        elif ms >= total:
+            return "silence"
+        for kind, dur in self.pattern:
+            if ms < dur:
+                return kind
+            ms -= dur
+        return "silence"
 
     def read_chunks(
         self, *, session_id: str, duration_ms: int, chunk_ms: int = 20
     ) -> list[AudioChunk]:
         super().read_chunks(session_id=session_id, duration_ms=1, chunk_ms=1)
-        kind, _ms = PATTERN[self.index % len(PATTERN)]
-        self.index += 1
-        if kind == "wake":
-            pcm = make_wake_pcm(duration_ms=duration_ms)
-        elif kind == "speech":
-            pcm = make_fake_pcm(duration_ms=duration_ms)
-        else:
-            pcm = bytes(duration_ms * 32)
+        pcm = b"".join(
+            segment_pcm(self._kind_at(self.position_ms + offset), chunk_ms)
+            for offset in range(0, duration_ms, chunk_ms)
+        )
+        self.position_ms += duration_ms
         return chunk_pcm(pcm, session_id=session_id, chunk_ms=chunk_ms)
 
 
@@ -103,7 +131,7 @@ def run_profile(*, seconds: int) -> ProfileReport:
         cap.start()
         played = 0
         while played < seconds * 1000:
-            _kind, ms = PATTERN[mic.index % len(PATTERN)]
+            ms = 500
             for chunk in cap.read(duration_ms=ms):
                 t0 = time.perf_counter()
                 step = cap.pipeline.process_chunk(chunk, timestamp=cap._clock())
@@ -112,6 +140,7 @@ def run_profile(*, seconds: int) -> ProfileReport:
                 if step.utterance_chunks:
                     utterances += 1
             played += ms
+        gc.collect()  # measure live memory, not garbage waiting for collection
         current, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
