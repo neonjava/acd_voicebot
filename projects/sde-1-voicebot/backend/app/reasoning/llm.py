@@ -7,6 +7,8 @@ a safe ``ErrorEnvelope``. The default provider is a deterministic mock: no
 network, model download or API key.
 """
 
+import hashlib
+import json
 import math
 import unicodedata
 from collections.abc import Sequence
@@ -17,14 +19,36 @@ from pydantic import ValidationError
 
 from app.contracts.common import ErrorEnvelope
 from app.contracts.reasoning import ReasoningOutcome, ReasoningRequest, ReasoningResult
+from app.reasoning.metrics import LatencyTracker
 from app.reasoning.mock import reason
+from app.reasoning.redaction import redact_context_items, redact_sensitive_text
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
 MAX_RAW_OUTPUT_CHARS = 20_000
 
 
-def load_prompt(version: Literal["v1"] = "v1") -> str:
+def load_prompt(version: Literal["v1", "planner_v1", "browser_v1"] = "v1") -> str:
     return (PROMPT_DIR / f"{version}.txt").read_text(encoding="utf-8")
+
+
+def prompt_registry() -> list[dict[str, str]]:
+    """Return recorded prompt versions with SHA-256 digests of the prompt files."""
+    manifest = json.loads((PROMPT_DIR / "versions.json").read_text(encoding="utf-8"))
+    entries: list[dict[str, str]] = []
+    for item in manifest["prompts"]:
+        prompt_file = PROMPT_DIR / item["file"]
+        digest = hashlib.sha256(prompt_file.read_bytes()).hexdigest()
+        entries.append(
+            {
+                "version": str(item["version"]),
+                "component": str(item["component"]),
+                "file": str(item["file"]),
+                "status": str(item["status"]),
+                "sha256": digest,
+                "notes": str(item["notes"]),
+            }
+        )
+    return entries
 
 
 class ProviderTransientError(Exception):
@@ -108,6 +132,7 @@ class LLMReasoningAdapter:
         self.max_answer_chars = max_answer_chars
         self.correlation_id = correlation_id
         self.system_prompt = load_prompt("v1")
+        self.last_latency_ms: float | None = None
 
     def _error(
         self, code: str, message: str, *, retryable: bool, **details: str
@@ -120,7 +145,12 @@ class LLMReasoningAdapter:
             details_redacted=dict(details),
         )
 
-    def reason(self, request: ReasoningRequest) -> ReasoningOutcome:
+    def reason(
+        self,
+        request: ReasoningRequest,
+        *,
+        metrics: LatencyTracker | None = None,
+    ) -> ReasoningOutcome:
         if not isinstance(request, ReasoningRequest):
             raise TypeError("request must be a ReasoningRequest")
 
@@ -138,44 +168,60 @@ class LLMReasoningAdapter:
                 attempts=attempts,
             )
 
-        request_json = request.model_dump_json()
-        last_code = "UNKNOWN"
-        for attempt in range(1, self.max_retries + 2):
-            try:
-                raw = self.provider.complete(
-                    system_prompt=self.system_prompt,
-                    request_json=request_json,
-                    timeout_seconds=self.timeout_seconds,
-                )
-            except TimeoutError:
-                last_code = "REASONING_TIMEOUT"
-                continue
-            except ProviderTransientError:
-                last_code = "REASONING_PROVIDER_UNAVAILABLE"
-                continue
-            except Exception:  # noqa: BLE001 - never expose provider exception text
-                return outcome(
-                    attempt,
-                    error=self._error(
-                        "REASONING_PROVIDER_ERROR",
-                        "The reasoning provider failed.",
-                        retryable=False,
-                    ),
-                )
-
-            result, error = self._validate(raw, request)
-            return outcome(attempt, result=result, error=error)
-
-        return outcome(
-            self.max_retries + 1,
-            error=self._error(
-                "REASONING_RETRY_EXHAUSTED",
-                "The reasoning provider could not complete the request.",
-                retryable=False,
-                last_error_code=last_code,
-                attempts=str(self.max_retries + 1),
-            ),
+        # Redact sensitive text (emails, tokens, cards, phones) before prompting.
+        safe_request = request.model_copy(
+            update={
+                "question": redact_sensitive_text(request.question),
+                "context": redact_context_items(request.context),
+            }
         )
+        request_json = safe_request.model_dump_json()
+
+        def _invoke() -> ReasoningOutcome:
+            last_code = "UNKNOWN"
+            for attempt in range(1, self.max_retries + 2):
+                try:
+                    raw = self.provider.complete(
+                        system_prompt=self.system_prompt,
+                        request_json=request_json,
+                        timeout_seconds=self.timeout_seconds,
+                    )
+                except TimeoutError:
+                    last_code = "REASONING_TIMEOUT"
+                    continue
+                except ProviderTransientError:
+                    last_code = "REASONING_PROVIDER_UNAVAILABLE"
+                    continue
+                except Exception:  # noqa: BLE001 - never expose provider exception text
+                    return outcome(
+                        attempt,
+                        error=self._error(
+                            "REASONING_PROVIDER_ERROR",
+                            "The reasoning provider failed.",
+                            retryable=False,
+                        ),
+                    )
+
+                result, error = self._validate(raw, request)
+                return outcome(attempt, result=result, error=error)
+
+            return outcome(
+                self.max_retries + 1,
+                error=self._error(
+                    "REASONING_RETRY_EXHAUSTED",
+                    "The reasoning provider could not complete the request.",
+                    retryable=False,
+                    last_error_code=last_code,
+                    attempts=str(self.max_retries + 1),
+                ),
+            )
+
+        if metrics is not None:
+            with metrics.measure("model"):
+                res = _invoke()
+            self.last_latency_ms = metrics.summary()["model"].last_ms
+            return res
+        return _invoke()
 
     def _validate(
         self, raw: object, request: ReasoningRequest
