@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import json
 import logging
-from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -14,11 +13,9 @@ import pytest
 from app.audio.chunker import chunk_pcm
 from app.audio.source import make_fake_pcm
 from app.contracts.audio import AudioChunk, AudioFormat, SpeechEvent
-from app.contracts.common import ErrorEnvelope
 from app.contracts.transcription import TranscriptEvent, TranscriptSegment
 from app.sessions.logging import StructuredRedactingFormatter
 from app.transcription.accumulator import SegmentAccumulator
-from app.transcription.adapter import TranscriptionAdapter
 from app.transcription.orchestrator import TranscriptionOrchestrator
 from app.tts import (
     MockSynthesizer,
@@ -292,67 +289,45 @@ class TestRedactedLogging:
         assert "b'\\x00\\x10\\xff\\xfe'" not in record2["message"]
         assert "[REDACTED_AUDIO_BYTES]" in record2["message"]
 
-    def test_orchestrator_execution_does_not_leak_raw_audio_or_tokens(self) -> None:
-        """Integration check: orchestrator error logging redacts exception details."""
+    def test_real_adapter_failure_never_leaks_secret_into_events_or_logs(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The faster-whisper adapter's error path must not carry exception text.
+
+        Drives the production adapter and orchestrator with an injected model
+        whose error message holds a secret URL; neither the emitted events nor
+        any log record may contain it.
+        """
+        secret = "https://secret-token@api.example.com/models"
 
         class SecretErrorModel:
             def transcribe(self, audio: Any, **kwargs: Any) -> Any:
-                raise RuntimeError(
-                    "Failed to reach https://secret-token@api.example.com/models"
-                )
+                raise RuntimeError(f"Failed to reach {secret}")
 
-        class TestAdapter(TranscriptionAdapter):
-            def transcribe(
-                self,
-                chunks: Sequence[AudioChunk],
-                *,
-                session_id: str,
-                correlation_id: str,
-                timestamp: datetime,
-            ) -> list[TranscriptEvent]:
-                try:
-                    SecretErrorModel().transcribe(chunks)
-                    return []
-                except Exception as exc:
-                    err_env = ErrorEnvelope(
-                        code="TRANSCRIPTION_FAILED",
-                        message_safe_for_user="Transcription failed safely.",
-                        retryable=False,
-                        correlation_id=correlation_id,
-                        details_redacted={"reason": type(exc).__name__},
-                    )
-                    return [
-                        TranscriptEvent(
-                            event_id="err-1",
-                            event_type="transcript.error",
-                            schema_version="1.0",
-                            session_id=session_id,
-                            correlation_id=correlation_id,
-                            timestamp=timestamp,
-                            producer="transcription",
-                            payload=err_env,
-                        )
-                    ]
+        from app.transcription.config import TranscriptionConfig
+        from app.transcription.faster_whisper import FasterWhisperAdapter
 
-            def cancel(self, session_id: str) -> None:
-                pass
-
-            def reset(self, session_id: str | None = None) -> None:
-                pass
-
-        adapter = TestAdapter()
+        adapter = FasterWhisperAdapter(
+            config=TranscriptionConfig(
+                provider="faster_whisper", fallback_to_mock=False
+            ),
+            model=SecretErrorModel(),
+        )
         orch = TranscriptionOrchestrator(adapter=adapter)
         chunks = [_make_chunk("sess-leak", 0)]
         ts = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
 
-        events = orch.process_chunks(
-            chunks, session_id="sess-leak", correlation_id="c1", timestamp=ts
-        )
-        assert len(events) == 1
-        err = events[0].payload
-        assert isinstance(err, ErrorEnvelope)
-        assert "secret-token" not in str(err.details_redacted)
-        assert "secret-token" not in err.message_safe_for_user
+        with caplog.at_level(logging.DEBUG):
+            events = orch.process_chunks(
+                chunks, session_id="sess-leak", correlation_id="c1", timestamp=ts
+            )
+
+        errors = [e for e in events if e.event_type == "transcript.error"]
+        assert errors, "a failing model must produce a transcript.error event"
+        assert errors[0].payload.code == "TRANSCRIPTION_PROVIDER_ERROR"
+        serialized = " ".join(e.model_dump_json() for e in events)
+        assert "secret-token" not in serialized
+        assert all("secret-token" not in r.getMessage() for r in caplog.records)
 
 
 class TestSpokenRepliesStressAndBoundaries:
