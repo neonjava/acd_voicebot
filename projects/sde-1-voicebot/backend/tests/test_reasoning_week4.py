@@ -296,7 +296,7 @@ def test_latency_instrumentation_records_all_reasoning_stages() -> None:
     ("utterance", "expected_url"),
     [
         (
-            "open my college portal and show my attendance",
+            "open portal.college.edu and show my attendance",
             "https://portal.college.edu/",
         ),
         (
@@ -323,6 +323,22 @@ def test_planner_maps_interactive_requests_to_browser_task(
     assert step.requires_approval is True
     assert step.arguments["start_url"] == expected_url
     assert step.arguments["goal"]
+
+
+def test_planner_asks_for_the_site_instead_of_guessing_a_url() -> None:
+    """A site named without a URL or domain must not get an invented URL."""
+    memory = ConversationMemory(session_id=SESSION)
+    turn = memory.add("user", "open my college portal and show my attendance", at=T0)
+    decision = RuleBasedPlanner().plan(
+        turn,
+        build_bundle(memory.recent(6)),
+        catalogue=CATALOGUE,
+        session_id=SESSION,
+        correlation_id=CORRELATION,
+    )
+    assert decision.kind == "clarify"
+    assert decision.proposal is None
+    assert decision.message == "Which website should I open?"
 
 
 def test_llm_planner_rejects_browser_task_url_from_screen_context() -> None:
@@ -539,3 +555,15 @@ def test_prompt_versions_are_recorded_with_matching_hashes() -> None:
     assert {"v1", "planner_v1", "browser_v1"} <= versions
     for entry in entries:
         assert len(entry["sha256"]) == 64
+
+
+def test_named_subdomain_is_kept_whole_for_start_url_and_allowed_domains() -> None:
+    """ "portal.college.edu" must not widen to college.edu (another site)."""
+    from app.reasoning.browser_agent import allowed_domains_for_task
+    from app.reasoning.planner import expected_browser_start_url
+
+    text = "open portal.college.edu and show my attendance"
+    assert expected_browser_start_url(text) == "https://portal.college.edu/"
+    domains = allowed_domains_for_task(text, "https://portal.college.edu/")
+    assert "college.edu" not in domains
+    assert "portal.college.edu" in domains
