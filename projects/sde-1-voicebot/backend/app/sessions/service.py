@@ -990,17 +990,13 @@ class SessionService:
         if not sess:
             raise SessionNotFoundError(session_id)
         if session_id not in self._capture_statuses:
-            try:
-                from app.audio.config import AudioConfig
+            from app.audio.config import AudioConfig
 
-                audio_cfg = AudioConfig.from_env()
-                source = audio_cfg.audio_source
-                wake_word = audio_cfg.wake_word
-                wake_required = audio_cfg.wake_required
-            except Exception:
-                source = os.getenv("AUDIO_SOURCE", "mock").strip().lower()
-                wake_word = os.getenv("AUDIO_WAKE_WORD", "hey_jarvis")
-                wake_required = True
+            # A bad AUDIO_* setting must surface, not fall back to guessed values.
+            audio_cfg = AudioConfig.from_env()
+            source = audio_cfg.audio_source
+            wake_word = audio_cfg.wake_word
+            wake_required = audio_cfg.wake_required
 
             self._capture_statuses[session_id] = CaptureStatus(
                 session_id=session_id,

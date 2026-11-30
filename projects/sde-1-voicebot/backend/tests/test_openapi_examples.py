@@ -98,3 +98,24 @@ def test_speech_route_declares_audio_wav_response():
     speech_op = speech_path.get("get", {})
     speech_content = speech_op.get("responses", {}).get("200", {}).get("content", {})
     assert "audio/wav" in speech_content, "Expected audio/wav in speech response"
+
+
+def test_every_contract_example_validates_against_its_own_model():
+    """An example that does not parse misleads API users; each one must validate."""
+    import inspect
+
+    from pydantic import BaseModel
+
+    from app.contracts import sessions
+
+    checked = 0
+    for _name, model in inspect.getmembers(sessions, inspect.isclass):
+        if not issubclass(model, BaseModel) or model.__module__ != sessions.__name__:
+            continue
+        extra = model.model_config.get("json_schema_extra")
+        if not isinstance(extra, dict):
+            continue
+        for example in extra.get("examples", []):
+            model.model_validate(example)
+            checked += 1
+    assert checked >= 5
