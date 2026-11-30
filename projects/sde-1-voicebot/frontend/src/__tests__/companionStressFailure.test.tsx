@@ -2,10 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { App } from '../App';
 import { FixtureSessionClient } from '../services/sessionClient';
-import { Mascot } from '../components/Mascot';
+import { Mascot, STATE_LABELS } from '../components/Mascot';
 import { getCompanionBounds } from '../../electron/bounds';
 import { validateEventEnvelope, validateTurnResponse, validateCaptureStatus } from '../utils/validation';
-import { TurnResponse, CaptureStatus } from '../types/contracts';
+import { TurnResponse, CaptureState, CompanionState } from '../types/contracts';
 
 describe('Week 4 Companion: Stress, Failure, Regression & Golden Test Suite', () => {
   beforeEach(() => {
@@ -29,7 +29,7 @@ describe('Week 4 Companion: Stress, Failure, Regression & Golden Test Suite', ()
       fireEvent.click(submit);
 
       await waitFor(() => {
-        expect(screen.getByText('Chrome, about 3.1 GB.')).toBeInTheDocument();
+        expect(screen.getByText(/Chrome is using the most memory, about 3\.1 GB/)).toBeInTheDocument();
       });
 
       // Submit second turn rapidly
@@ -38,8 +38,9 @@ describe('Week 4 Companion: Stress, Failure, Regression & Golden Test Suite', ()
 
       // Verify UI settles into the proposal turn without crashing
       await waitFor(() => {
-        expect(screen.getByText(/Open attendance page/i)).toBeInTheDocument();
+        expect(screen.getByTestId('turn-proposal')).toHaveTextContent('open my attendance page');
       });
+      expect(screen.queryByTestId('turn-answer')).not.toBeInTheDocument();
       expect(screen.getByTestId('approval-dialog')).toBeInTheDocument();
     });
 
@@ -77,10 +78,15 @@ describe('Week 4 Companion: Stress, Failure, Regression & Golden Test Suite', ()
 
     it('handles unexpected malformed JSON response safely in turn validator', () => {
       expect(() => validateTurnResponse(null)).toThrow('TurnResponse must be an object');
-      expect(() => validateTurnResponse({})).toThrow('TurnResponse missing valid "kind"');
-      expect(() => validateTurnResponse({ kind: 'unknown_kind' })).toThrow('Unknown TurnResponse kind');
-      expect(() => validateTurnResponse({ kind: 'answer' })).toThrow('TurnAnswerResponse missing string "text"');
-      expect(() => validateTurnResponse({ kind: 'proposal', plan_id: 'p1' })).toThrow('TurnProposalResponse missing string "summary"');
+      const ids = { session_id: 's1', turn_id: 't1' };
+      expect(() => validateTurnResponse({})).toThrow('TurnResponse missing non-empty "session_id"');
+      expect(() => validateTurnResponse({ ...ids })).toThrow('Unknown TurnResponse kind');
+      expect(() => validateTurnResponse({ ...ids, kind: 'unknown_kind' })).toThrow('Unknown TurnResponse kind');
+      expect(() => validateTurnResponse({ ...ids, kind: 'answer' })).toThrow('a answer turn needs its answer field');
+      expect(() => validateTurnResponse({ ...ids, kind: 'proposal' })).toThrow('a proposal turn needs its proposal field');
+      expect(() =>
+        validateTurnResponse({ ...ids, kind: 'answer', answer: 'ok', approvals: [{ approval_id: 'a' }] })
+      ).toThrow();
     });
 
     it('handles unexpected or invalid event envelope payloads gracefully', () => {
@@ -96,19 +102,38 @@ describe('Week 4 Companion: Stress, Failure, Regression & Golden Test Suite', ()
             session_id: 's1',
             correlation_id: 'c1',
             producer: 'p1',
-            payload: { action_id: 'a1', session_id: 's1' }, // missing label
+            payload: { action: { action_id: 'a1', session_id: 's1', kind: 'click' }, ok: true }, // click without ref
           },
           's1'
         )
-      ).toThrow('BrowserActionEvent missing non-empty "label"');
+      ).toThrow(/ref/);
+      expect(() =>
+        validateEventEnvelope(
+          {
+            event_id: 'e2',
+            event_type: 'browser.action',
+            schema_version: '1.0',
+            timestamp: '2026-11-24T00:00:00Z',
+            session_id: 's1',
+            correlation_id: 'c1',
+            producer: 'browser',
+            payload: { action: { action_id: 'a2', session_id: 's1', kind: 'read_page' }, ok: true, error_code: 'X' },
+          },
+          's1'
+        )
+      ).toThrow('browser.action payload needs ok=true or an error_code, not both');
     });
 
     it('validates capture status enum strictly', () => {
-      const validStatuses: CaptureStatus[] = ['captured', 'disabled', 'throttled', 'rejected', 'exhausted'];
-      validStatuses.forEach((status) => {
-        expect(validateCaptureStatus(status)).toBe(status);
+      const states: CaptureState[] = ['idle', 'listening', 'capturing', 'paused', 'stopped'];
+      states.forEach((state) => {
+        const status = { session_id: 's1', state, source: 'mock', wake_required: true, wake_word: 'hey jarvis' };
+        expect(validateCaptureStatus(status, 's1').state).toBe(state);
       });
-      expect(() => validateCaptureStatus('invalid_status')).toThrow('Invalid capture status');
+      const base = { session_id: 's1', source: 'mock', wake_required: true };
+      expect(() => validateCaptureStatus({ ...base, state: 'recording' })).toThrow('CaptureStatus has invalid state "recording"');
+      expect(() => validateCaptureStatus({ ...base, state: 'idle', source: 'file' })).toThrow('source must be mock or mic');
+      expect(() => validateCaptureStatus({ ...base, state: 'idle' }, 'other')).toThrow();
     });
   });
 
@@ -223,36 +248,36 @@ describe('Week 4 Companion: Stress, Failure, Regression & Golden Test Suite', ()
   });
 
   describe('5. Golden UI & Mascot State Machine Tests', () => {
-    it('renders all 5 mascot states with appropriate colors and accessibility aria labels', () => {
-      const states = [
-        { state: 'idle' as const, label: /Idle/i },
-        { state: 'listening' as const, label: /Listening/i },
-        { state: 'thinking' as const, label: /Thinking/i },
-        { state: 'working' as const, label: /Working/i },
-        { state: 'done' as const, label: /Done/i },
-      ];
-
-      states.forEach(({ state, label }) => {
+    it('renders every companion state with its own class and a distinct readable label', () => {
+      const states: CompanionState[] = ['idle', 'listening', 'thinking', 'working', 'done', 'error'];
+      states.forEach((state) => {
         const { unmount } = render(<Mascot state={state} />);
-        const mascot = screen.getByRole('status');
-        expect(mascot).toHaveAttribute('aria-label', expect.stringMatching(label));
+        const knot = screen.getByTestId('companion-knot');
+        expect(knot).toHaveAttribute('data-state', state);
+        expect(knot).toHaveClass(`knot-${state}`);
+        // Decorative: the label lives on the owning control, not the glyph.
+        expect(knot).toHaveAttribute('aria-hidden', 'true');
         unmount();
       });
+      const labels = states.map((st) => STATE_LABELS[st]);
+      expect(new Set(labels).size).toBe(states.length);
+      labels.forEach((l) => expect(l.trim().length).toBeGreaterThan(0));
     });
 
     it('renders answer with multiple source citations cleanly', async () => {
       const client = new FixtureSessionClient();
-      const mockAnswer: TurnResponse = {
-        kind: 'answer',
-        text: 'System memory is currently 65% utilized.',
-        sources: [
-          { id: 's1', label: 'psutil', kind: 'system' },
-          { id: 's2', label: 'system monitor', kind: 'system' },
-          { id: 's3', label: 'Activity Tracer', kind: 'system' },
-        ],
-        spoken_text: 'System memory is sixty-five percent utilized.',
-      };
-      vi.spyOn(client, 'createTurn').mockResolvedValueOnce(mockAnswer);
+      vi.spyOn(client, 'createTurn').mockImplementationOnce(async (sessionId: string) => {
+        const answer: TurnResponse = {
+          session_id: sessionId,
+          turn_id: 'turn-golden',
+          kind: 'answer',
+          answer: 'System memory is currently 65% utilized.',
+          source_ids: ['psutil', 'system monitor', 'Activity Tracer'],
+          approvals: [],
+          spoken_text: 'System memory is sixty-five percent utilized.',
+        };
+        return answer;
+      });
 
       render(<App customClient={client} initialExpanded={true} />);
 
@@ -265,7 +290,6 @@ describe('Week 4 Companion: Stress, Failure, Regression & Golden Test Suite', ()
         expect(screen.getByText('psutil')).toBeInTheDocument();
         expect(screen.getByText('system monitor')).toBeInTheDocument();
         expect(screen.getByText('Activity Tracer')).toBeInTheDocument();
-        expect(screen.getByText(/Spoken: "System memory is sixty-five percent utilized."/i)).toBeInTheDocument();
       });
     });
   });
