@@ -1,0 +1,25 @@
+{
+  "prompts": [
+    {
+      "version": "v1",
+      "component": "reasoning_grounding",
+      "file": "v1.txt",
+      "status": "active",
+      "notes": "Initial grounded reasoning prompt; separates trusted instructions from untrusted request/context JSON."
+    },
+    {
+      "version": "planner_v1",
+      "component": "workflow_planner",
+      "file": "planner_v1.txt",
+      "status": "active",
+      "notes": "Maps user turn and context bundle to none, clarify, or schema-valid WorkflowProposal."
+    },
+    {
+      "version": "browser_v1",
+      "component": "browser_agent",
+      "file": "browser_v1.txt",
+      "status": "active",
+      "notes": "Week 4 single-step browser loop prompt with untrusted-page boundary and strict JSON action output."
+    }
+  ]
+}
