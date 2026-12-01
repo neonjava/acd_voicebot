@@ -156,6 +156,24 @@ describe('thread cursor and glow', () => {
     expect(shadow.querySelector('.glow').classList.contains('on')).toBe(false);
   });
 
+  it('scrolls an element below the fold into view before pointing the thread at it', () => {
+    document.body.insertAdjacentHTML('beforeend', '<button id="far" data-box="40,2000,100,20">Far</button>');
+    const far = document.getElementById('far');
+    const near = document.getElementById('first');
+    const scrolled = [];
+    far.scrollIntoView = () => {
+      scrolled.push('far');
+      far.setAttribute('data-box', '40,374,100,20'); // where the browser would centre it
+    };
+    near.scrollIntoView = () => scrolled.push('near');
+    const snap = ext.snapshot.buildSnapshot(document, window, 1);
+    ext.actions.perform(action('press_key', { ref: refOf(snap, 'Far'), key: 'Tab' }), document, window, 1);
+    const tip = document.getElementById(ext.thread.HOST_ID).shadowRoot.querySelector('.tip');
+    expect([tip.getAttribute('cx'), tip.getAttribute('cy')]).toEqual(['90', '384']);
+    ext.actions.perform(action('press_key', { ref: refOf(snap, 'Lofi study mix'), key: 'Tab' }), document, window, 1);
+    expect(scrolled).toEqual(['far']); // an element already in view is not scrolled
+  });
+
   it('never takes the page\'s clicks', () => {
     const snap = ext.snapshot.buildSnapshot(document, window, 1);
     ext.actions.perform(action('click', { ref: snap.elements[1].ref }), document, window, 1);

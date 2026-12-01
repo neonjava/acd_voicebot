@@ -42,6 +42,17 @@
     }
   }
 
+  // Scroll an element that is outside the viewport into view before acting on it,
+  // so the thread never points off-screen and clicks land on what the user sees.
+  function bringIntoView(el, win) {
+    const r = el.getBoundingClientRect();
+    const inView = r.top >= 0 && r.left >= 0 &&
+      r.bottom <= (win.innerHeight || 0) && r.right <= (win.innerWidth || 0);
+    if (!inView && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    }
+  }
+
   function perform(action, doc, win, tabId) {
     const ext = root.JarvisExt;
     const snap = () => ext.snapshot.buildSnapshot(doc, win, tabId);
@@ -55,6 +66,7 @@
     if (needsTarget) {
       el = ext.snapshot.findByRef(doc, action.ref);
       if (!el) return result(action, false, 'ELEMENT_NOT_FOUND', snap());
+      bringIntoView(el, win);
       ext.thread.moveTo(doc, win, el);
     }
     switch (action.kind) {
@@ -62,7 +74,6 @@
       case 'wait':
         return result(action, true, null, snap());
       case 'click':
-        el.scrollIntoView?.({ block: 'center', inline: 'center' });
         el.click();
         return result(action, true, null, snap());
       case 'type': {
