@@ -274,6 +274,37 @@ LINUX = re.compile(
 MAX_CMD_STEPS = 4
 
 
+# Jarvis's own processes: the local model server and runtime. "close it" after a RAM answer
+# named llama-server as the target; closing it would break Jarvis.
+JARVIS_RUNTIME = frozenset({"llama-server", "ollama", "ollama app", "jarvis"})
+# "close windows" means the operating system, not an app called Windows.
+OS_NAMES = frozenset(
+    {
+        "windows",
+        "windows 11",
+        "windows 10",
+        "the os",
+        "os",
+        "operating system",
+        "computer",
+        "the computer",
+        "my computer",
+        "the pc",
+        "pc",
+    }
+)
+
+
+def _domain_exists(host: str) -> bool:
+    import socket
+
+    try:
+        socket.getaddrinfo(host, 443)
+        return True
+    except (OSError, UnicodeError):
+        return False
+
+
 def _normalise_intent(data: Any) -> dict | None:
     """Accept the shapes small models produce: {"intent": x, ...}, {"intents": {x: true}}, {x: {...}}."""
     if not isinstance(data, dict):
@@ -874,11 +905,14 @@ JSON:"""
         return self._say(f"Here are the {site.capitalize()} results for {query}.")
 
     def _search_on_screen(self, query: str, site: str) -> TurnResponse:
-        self._nav(
+        # The user's own default browser, the one they look at: an automated browser window
+        # gets "unusual traffic" CAPTCHAs from Google.
+        screen.open_url(
             "https://www.youtube.com/"
             if site == "youtube"
             else "https://www.google.com/"
         )
+        screen.wait_until_settled()  # the agent must not look at a half-loaded page
         self.last_app[self._sid] = "browser"
         name = site.capitalize()
         return self._computer(
@@ -897,7 +931,13 @@ JSON:"""
             app = _find_windows_app(target)
             if app:
                 try:
+                    from app.live import desktop_win as dw
+
+                    before = dw.window_snapshot()
                     os.startfile(app)  # noqa: S606 - a Start Menu shortcut or a fixed built-in
+                    screen.bring_new_window_here(
+                        before
+                    )  # onto the agent's monitor, if one is set
                 except OSError:
                     app = None
             if app:
@@ -914,7 +954,8 @@ JSON:"""
             self.last_app[self._sid] = target.lower()
             return self._say(f"Opening {target}.")
         guess = re.sub(r"[^a-z0-9]", "", target.lower())
-        if guess and " " not in target.strip():
+        if guess and " " not in target.strip() and _domain_exists(f"www.{guess}.com"):
+            # Only a site that really exists: never open a made-up address for an unknown app.
             url = f"https://www.{guess}.com/"
             self._nav(url)
             return self._say(
@@ -951,9 +992,15 @@ JSON:"""
                 spoken_text="I can close whole apps, not single tabs yet.",
             )
         names = PROC_ALIASES.get(key, [key.replace(" ", "")])
-        # The same protected list as the W4 close_app tool: never the desktop, the
-        # session, security services, nor Jarvis itself.
-        if any(_proc_key(n) in PROTECTED_PROCESSES for n in [key, *names]):
+        if key in OS_NAMES:
+            return self._say(
+                f"{target.capitalize()} is your operating system, so I won't close it."
+            )
+        # The same protected list as the W4 close_app tool (never the desktop, the session,
+        # security services), plus Jarvis's own runtime: closing its model server breaks Jarvis.
+        if any(
+            _proc_key(n) in PROTECTED_PROCESSES | JARVIS_RUNTIME for n in [key, *names]
+        ):
             return self._say(
                 f"{target.capitalize()} is a protected system process, so I won't close it."
             )

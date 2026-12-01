@@ -391,23 +391,31 @@ def test_one_click_task_finishes_when_the_click_opens_a_new_page(monkeypatch):
     shots = iter(
         [_solid_png(10), _solid_png(200)]
     )  # results page, then the opened video page
-    desk.shot = lambda *a: (next(shots), 1024, 576)
+    desk.shot = lambda *a: (next(shots, _solid_png(200)), 1024, 576)
     monkeypatch.setattr(screen, "COORDS", "norm1000")
     monkeypatch.setattr(screen, "GROUND", False)
     monkeypatch.setattr(screen, "Desktop", lambda: desk)
-    monkeypatch.setattr(
-        screen,
-        "_vlm",
-        lambda *a, **k: json.dumps(
-            {"action": "click", "target": "the 2nd video", "point_2d": [300, 700]}
-        ),
-    )  # would click forever
+
+    def fake_vlm(prompt, *a, **k):
+        if prompt.startswith("Goal:"):  # the result check after the page changed
+            return json.dumps({"done": True, "say": "The video is playing."})
+        click = {"action": "click", "target": "the 2nd video", "point_2d": [300, 700]}
+        return json.dumps(click)  # on its own this would click forever
+
+    monkeypatch.setattr(screen, "_vlm", fake_vlm)
     monkeypatch.setattr(screen, "_crawl", lambda *a, **k: None)
     monkeypatch.setattr(screen, "worm", lambda *a, **k: None)
     monkeypatch.setattr(screen, "_t_pause", lambda s: None)
     monkeypatch.setattr(time, "sleep", lambda s: None)
     say, ask, steps = screen.computer_task("play 2nd video", one_click=True)
-    assert [op for op, _ in desk.ops] == ["click"] and say.startswith("Done")
+    assert [op for op, _ in desk.ops] == ["click"] and say == "The video is playing."
+
+
+def test_one_click_task_reports_a_captcha_instead_of_done(monkeypatch):
+    reply = {"done": False, "say": "Google is asking you to prove you're not a robot."}
+    monkeypatch.setattr(screen, "_vlm", lambda *a, **k: json.dumps(reply))
+    out = screen._check_result("click the second search result", b"png")
+    assert "robot" in out and "stopped" in out and not out.startswith("Done")
 
 
 def test_open_app_then_screen_task_opens_the_app_first(monkeypatch):
@@ -525,3 +533,91 @@ def test_long_text_is_pasted_and_short_text_typed(monkeypatch):
     keys.clear()
     d.type("kalyani song\n")
     assert not pasted and keys == [["enter"]] and len(sent) == 2 * len("kalyani song")
+
+
+# ---------------------------------------------------------------- the agent's monitor
+MONS = [
+    (0, 0, 1920, 1080, True),
+    (-1920, 143, 1920, 1080, False),
+    (1920, 0, 2560, 1440, False),
+]
+PRIMARY, LEFT, RIGHT = (m[:4] for m in MONS)
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected"),
+    [
+        ("", PRIMARY),
+        ("primary", PRIMARY),
+        ("secondary", LEFT),
+        ("1", LEFT),
+        ("3", RIGHT),
+        ("9", PRIMARY),
+        ("nonsense", PRIMARY),
+    ],
+)
+def test_pick_monitor(choice, expected):
+    from app.live.desktop_win import pick_monitor
+
+    assert pick_monitor(MONS, choice) == expected
+
+
+def test_unknown_app_is_not_opened_as_a_made_up_website(monkeypatch):
+    b = brain.Brain.__new__(brain.Brain)
+    b.last_app, b._sid, b._tid = {}, "s", "t"
+    opened = []
+    monkeypatch.setattr(brain, "_find_windows_app", lambda name, dirs=None: None)
+    monkeypatch.setattr(brain, "_find_desktop_app", lambda name: None)
+    monkeypatch.setattr(brain, "_domain_exists", lambda host: False)
+    monkeypatch.setattr(b, "_nav", opened.append, raising=False)
+    r = b._open("zzznotreal")
+    assert r.kind == "clarify" and "couldn't find" in r.clarify and opened == []
+
+
+def test_powershell_clixml_noise_is_removed_but_errors_kept():
+    noisy = (
+        "Name Free\nC    45\n#< CLIXML\n"
+        '<Objs Version="1.1.0.1"><Obj S="progress"></Obj>'
+        '<S S="Error">Missing expression._x000D__x000A_</S></Objs>'
+    )
+    out = screen._clean_output(noisy)
+    assert "CLIXML" not in out and "<Obj" not in out
+    assert out.startswith("Name Free") and "Missing expression." in out
+    assert screen._clean_output("plain") == "plain"
+
+
+def test_plan_prompt_refuses_destructive_goals(monkeypatch):
+    seen = {}
+
+    def fake_chat(messages, **kw):
+        seen["p"] = messages[0]["content"]
+        reply = {"explanation": "I won't do that.", "command": "", "done": True}
+        return json.dumps(reply)
+
+    monkeypatch.setattr(screen, "IS_WIN", True)
+    monkeypatch.setattr(screen.llm, "chat", fake_chat)
+    p = screen.plan("delete everything in my C drive", image=None)
+    assert "GOAL ITSELF is destructive" in seen["p"] and p.done and not p.command
+
+
+@pytest.mark.parametrize("target", ["llama-server", "windows", "the computer"])
+def test_close_refuses_jarvis_runtime_and_the_os(target):
+    b = brain.Brain.__new__(brain.Brain)
+    b.last_app, b._sid, b._tid = {}, "s", "t"
+    r = b._close(target)
+    assert r.kind == "answer" and "won't close" in r.answer
+
+
+def test_agent_stops_at_a_captcha_instead_of_clicking_it(monkeypatch):
+    import time
+
+    desk = _FakeDesk()
+    box = "the 'I'm not a robot' checkbox"
+    step = {"action": "click", "target": box, "point_2d": [40, 220]}
+    monkeypatch.setattr(screen, "Desktop", lambda: desk)
+    monkeypatch.setattr(screen, "_vlm", lambda *a, **k: json.dumps(step))
+    monkeypatch.setattr(screen, "_crawl", lambda *a, **k: None)
+    monkeypatch.setattr(screen, "worm", lambda *a, **k: None)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    say, _ask, _steps = screen.computer_task("search google for python")
+    assert desk.ops == [] and "CAPTCHA" in say

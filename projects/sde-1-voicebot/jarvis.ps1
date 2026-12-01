@@ -5,6 +5,7 @@
 # Model runtime, in order of preference:
 #   1. $env:JARVIS_LLAMA_SERVER = path to llama-server.exe (llama.cpp CUDA build) -> port 11435
 #   2. Ollama, reading the SSD's ollama-data in place (OLLAMA_MODELS)              -> port 11434
+# Screen agent on another monitor: $env:JARVIS_MONITOR = 'secondary' (or '1', '2', ... left to right).
 param([switch]$Browser, [switch]$NoUI)
 $ErrorActionPreference = 'Stop'
 $Here = $PSScriptRoot
@@ -44,8 +45,6 @@ if (-not $env:JARVIS_GGUF -and (Test-Path (Join-Path $LlmDir 'Qwen3.5-9B-Q4_K_M.
   if (-not $env:JARVIS_MMPROJ) { $env:JARVIS_MMPROJ = Join-Path $LlmDir 'mmproj-Qwen3.5-9B-F16.gguf' }
   if (-not $env:JARVIS_LLM_MODEL) { $env:JARVIS_LLM_MODEL = 'qwen3.5-9b' }
   if (-not $env:JARVIS_VLM_COORDS) { $env:JARVIS_VLM_COORDS = 'norm1000' }  # Qwen3.x clicks on a 0-1000 grid
-  # Its own (jinja) chat template, with thinking off: a voice reply can't wait for a long think.
-  $TemplateArgs = @('--jinja', '--reasoning-budget', '0')
 }
 if (-not $env:JARVIS_LLM_MODEL) { $env:JARVIS_LLM_MODEL = 'qwen2.5vl:7b' }
 
@@ -60,17 +59,23 @@ if ($env:JARVIS_LLAMA_SERVER) {
     $env:JARVIS_GGUF = Join-Path $OllamaModels ("blobs\" + $digest.Replace(':', '-'))
     if (-not $env:JARVIS_MMPROJ) { $env:JARVIS_MMPROJ = $env:JARVIS_GGUF }
     if (-not $env:JARVIS_VLM_COORDS) { $env:JARVIS_VLM_COORDS = 'pixel' }
+  }
+  # Chat template from the model itself, not from which branch above ran: a second run in the same
+  # PowerShell window keeps JARVIS_GGUF set, and must still turn Qwen3.x's thinking off.
+  if ("$($env:JARVIS_GGUF) $($env:JARVIS_LLM_MODEL)" -match 'qwen3') {
+    $TemplateArgs = @('--jinja', '--reasoning-budget', '0')  # a voice reply can't wait for a long think
+  } else {
     $TemplateArgs = @('--chat-template', 'chatml')
   }
   $env:JARVIS_LLM_URL = 'http://127.0.0.1:11435'
   if (-not (Test-Health "$($env:JARVIS_LLM_URL)/health")) {
-    Say "Loading $($env:JARVIS_LLM_MODEL) onto the GPU with llama-server (about 20 s)..."
+    Say "Loading $($env:JARVIS_LLM_MODEL) onto the GPU with llama-server (about 20 s; up to a few minutes the first time after a reboot)..."
     $ServerArgs = @('--model', "`"$($env:JARVIS_GGUF)`"", '--mmproj', "`"$($env:JARVIS_MMPROJ)`"",
                     '--host', '127.0.0.1', '--port', '11435', '-ngl', '99', '-c', '8192', '-np', '1',
                     '--flash-attn', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0', '--no-webui') + $TemplateArgs
     Start-Process -FilePath $env:JARVIS_LLAMA_SERVER -WindowStyle Hidden -ArgumentList $ServerArgs `
       -RedirectStandardOutput (Join-Path $LogDir 'vlm-server.log') -RedirectStandardError (Join-Path $LogDir 'vlm-server.err.log')
-    foreach ($i in 1..120) { if (Test-Health "$($env:JARVIS_LLM_URL)/health") { break }; Start-Sleep 1 }
+    foreach ($i in 1..300) { if (Test-Health "$($env:JARVIS_LLM_URL)/health") { break }; Start-Sleep 1 }
     if (-not (Test-Health "$($env:JARVIS_LLM_URL)/health")) { Die "llama-server didn't start. See $LogDir\vlm-server.err.log" }
   }
 } else {

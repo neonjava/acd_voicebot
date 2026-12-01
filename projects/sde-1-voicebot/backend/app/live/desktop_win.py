@@ -15,6 +15,7 @@ silently dropped.
 
 from __future__ import annotations
 
+import os
 import struct
 import sys
 import time
@@ -96,6 +97,28 @@ def vk_for(name: str) -> int:
 
 
 PASTE_OVER = 40  # characters: longer text is pasted instead of typed key by key
+
+
+def pick_monitor(
+    monitors: list[tuple[int, int, int, int, bool]], choice: str
+) -> tuple[int, int, int, int]:
+    """The monitor the agent works on: (left, top, width, height) in physical pixels.
+
+    ``monitors`` are (left, top, width, height, is_primary). ``choice`` (``JARVIS_MONITOR``):
+    "" / "primary" -> the primary; "secondary" -> the first other one (left to right);
+    "1", "2", ... -> numbered left to right. Unknown choices fall back to the primary.
+    """
+    if not monitors:
+        raise ValueError("no monitors")
+    primary = next((m for m in monitors if m[4]), monitors[0])
+    ordered = sorted(monitors, key=lambda m: (m[0], m[1]))
+    c = (choice or "").strip().lower()
+    pick = primary
+    if c == "secondary":
+        pick = next((m for m in ordered if not m[4]), primary)
+    elif c.isdigit() and 1 <= int(c) <= len(ordered):
+        pick = ordered[int(c) - 1]
+    return pick[0], pick[1], pick[2], pick[3]
 
 
 def utf16_units(text: str) -> list[int]:
@@ -204,6 +227,154 @@ if sys.platform == "win32":
         finally:
             _user32.CloseClipboard()
 
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    _MonitorEnumProc = ctypes.WINFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(wintypes.RECT),
+        wintypes.LPARAM,
+    )
+    _user32.GetForegroundWindow.restype = wintypes.HWND
+    _user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+
+    def monitors() -> list[tuple[int, int, int, int, bool]]:
+        """Every monitor as (left, top, width, height, is_primary), physical pixels."""
+        _dpi_aware()
+        found: list[tuple[int, int, int, int, bool]] = []
+
+        def cb(hmon, _hdc, _rect, _data):
+            mi = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
+            if _user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                r = mi.rcMonitor
+                found.append(
+                    (
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        bool(mi.dwFlags & 1),
+                    )
+                )
+            return True
+
+        _user32.EnumDisplayMonitors(None, None, _MonitorEnumProc(cb), 0)
+        return found
+
+    def foreground_window() -> int:
+        return int(_user32.GetForegroundWindow() or 0)
+
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def window_info(hwnd: int) -> tuple[str, str]:
+        """(title, program file name) of a window, e.g. ("hello world - Notepad", "Notepad.exe")."""
+        n = _user32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(n + 1)
+        _user32.GetWindowTextW(hwnd, buf, n + 1)
+        pid = wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        exe = ""
+        h = _kernel32.OpenProcess(
+            0x1000, False, pid.value
+        )  # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            try:
+                size = wintypes.DWORD(1024)
+                path = ctypes.create_unicode_buffer(1024)
+                if _kernel32.QueryFullProcessImageNameW(h, 0, path, ctypes.byref(size)):
+                    exe = path.value.replace("/", "\\").rsplit("\\", 1)[-1]
+            finally:
+                _kernel32.CloseHandle(h)
+        return buf.value, exe
+
+    _EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def app_windows() -> set[int]:
+        """Visible, titled top-level windows (what a user would call "a window")."""
+        found: set[int] = set()
+
+        def cb(hwnd, _data):
+            if _user32.IsWindowVisible(hwnd) and _user32.GetWindowTextLengthW(hwnd) > 0:
+                found.add(int(hwnd))
+            return True
+
+        _user32.EnumWindows(_EnumWindowsProc(cb), 0)
+        return found
+
+    def window_titles() -> dict[int, str]:
+        """Visible, titled top-level windows and their titles."""
+        out: dict[int, str] = {}
+        for hwnd in app_windows():
+            n = _user32.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(n + 1)
+            _user32.GetWindowTextW(hwnd, buf, n + 1)
+            out[hwnd] = buf.value
+        return out
+
+    def window_snapshot() -> tuple[dict[int, str], int]:
+        """Before Jarvis opens something: the windows already there (with titles), and the one in front."""
+        return window_titles(), foreground_window()
+
+    def bring_to_front(hwnd: int) -> None:
+        """Raise a window above the others. Windows refuses SetForegroundWindow to a background
+        process unless a key was just pressed, so tap Alt first (the usual workaround)."""
+        _user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        _user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        vk_alt = 0x12
+        _send(_key_input(vk_alt), _key_input(vk_alt, flags=KEYEVENTF_KEYUP))
+        _user32.SetForegroundWindow(hwnd)
+        _user32.BringWindowToTop(hwnd)
+
+    def move_window_to(hwnd: int, area: tuple[int, int, int, int]) -> None:
+        """Put a window on the monitor ``area`` (left, top, w, h) and maximise it there, so it covers
+        whatever else is on that monitor (the agent then sees only it)."""
+        SW_RESTORE, SW_MAXIMIZE, SWP_NOZORDER, SWP_NOACTIVATE = 9, 3, 0x4, 0x10
+        rc = wintypes.RECT()
+        _user32.GetWindowRect(hwnd, ctypes.byref(rc))
+        cx, cy = (rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2
+        left, top, w, h = area
+        if left <= cx < left + w and top <= cy < top + h:
+            _user32.ShowWindow(
+                hwnd, SW_MAXIMIZE
+            )  # already there: just fill the monitor, over anything else
+            return
+        _user32.ShowWindow(hwnd, SW_RESTORE)
+        _user32.SetWindowPos(
+            hwnd,
+            None,
+            left + 40,
+            top + 40,
+            max(400, w - 80),
+            max(300, h - 80),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        _user32.ShowWindow(hwnd, SW_MAXIMIZE)
+
     def set_clipboard_text(text: str) -> None:
         data = text.encode("utf-16-le") + b"\x00\x00"
         h = _kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
@@ -293,14 +464,18 @@ if sys.platform == "win32":
 
 
 class WinDesktop:
-    """Capture and input on the primary monitor, for one screen task."""
+    """Capture and input on one monitor (``JARVIS_MONITOR``, default the primary), for one screen task.
+
+    Coordinates are relative to that monitor's top-left corner; ``ox``/``oy`` is where it sits on the desktop.
+    """
 
     def __init__(self) -> None:
         if sys.platform != "win32":
             raise OSError("WinDesktop only works on Windows")
         _dpi_aware()
-        self.sw = _user32.GetSystemMetrics(0)
-        self.sh = _user32.GetSystemMetrics(1)
+        self.ox, self.oy, self.sw, self.sh = pick_monitor(
+            monitors(), os.getenv("JARVIS_MONITOR", "")
+        )
         if not (self.sw and self.sh):
             raise OSError("no screen")
 
@@ -321,8 +496,8 @@ class WinDesktop:
                 w,
                 h,
                 screen_dc,
-                0,
-                0,
+                self.ox,
+                self.oy,
                 self.sw,
                 self.sh,
                 SRCCOPY | CAPTUREBLT,
@@ -348,7 +523,7 @@ class WinDesktop:
 
     # ---------------------------------------------------------------- act
     def move(self, x: float, y: float) -> None:
-        _user32.SetCursorPos(int(round(x)), int(round(y)))
+        _user32.SetCursorPos(self.ox + int(round(x)), self.oy + int(round(y)))
 
     def click(
         self, x: float, y: float, button: str = "left", double: bool = False

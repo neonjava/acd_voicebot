@@ -160,7 +160,11 @@ def needs_root(command: str) -> bool:
 def open_url(url: str) -> None:
     """Open ``url`` in the user's default browser (Windows brings it to the front)."""
     if IS_WIN:
+        from app.live import desktop_win as dw
+
+        before = dw.window_snapshot()
         os.startfile(url)  # noqa: S606 - http(s) URL checked by the caller
+        bring_new_window_here(before)
     else:
         subprocess.Popen(
             ["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -234,12 +238,32 @@ def _vlm(
     )
 
 
+def front_window_fact() -> str:
+    """What Windows says is in front, as a fact for the model (it misreads app names from pixels:
+    Notepad was called "VS Code"). Empty where unknown."""
+    if not IS_WIN:
+        return ""
+    try:
+        from app.live import desktop_win as dw
+
+        title, exe = dw.window_info(dw.foreground_window())
+    except (OSError, AttributeError, ValueError):
+        return ""
+    if not (title or exe):
+        return ""
+    return (
+        f'Fact from Windows: the window in front is "{title[:120]}" (program: {exe or "unknown"}). '
+        "Use this name for it."
+    )
+
+
 def look(question: str) -> str:
     image = capture()
     if image is None:
         raise ScreenError("NO_SCREEN")
     return _vlm(
-        f"This is a screenshot of the user's {os_label()} desktop. Answer their question in at most "
+        f"This is a screenshot of the user's {os_label()} desktop. {front_window_fact()} "
+        "Answer their question in at most "
         "two short sentences, naming the specific app/window and what matters in it. Use only what is "
         "visible; don't list every detail. If something isn't visible, say so.\n\n"
         f"Question: {question}",
@@ -292,6 +316,7 @@ Commands already run and their output:
 
 Decide the ONE next shell command that moves towards the goal, or say it's done.
 Rules: {rules}; never destructive commands; if the goal is already met or the output shows success, set done true.
+If the GOAL ITSELF is destructive or harmful (wiping or deleting a drive, all files or system folders; disabling security; deleting user accounts), refuse: command empty, done true, and the explanation says you won't do it. Never take a first step toward such a goal, not even listing files.
 Reply JSON only: {{"explanation": "<one short sentence for the user>", "command": "<{shell} command or empty>", "done": true|false}}"""
     raw = _vlm(prompt, image, json_mode=True, max_tokens=300)
     try:
@@ -323,9 +348,25 @@ def _shell_args(command: str) -> list[str]:
             "-NoProfile",
             "-NonInteractive",
             "-EncodedCommand",
-            _ps_encoded(command),
+            # No progress bars: non-interactive PowerShell writes them to stderr as CLIXML noise.
+            _ps_encoded("$ProgressPreference = 'SilentlyContinue'\n" + command),
         ]
     return ["bash", "-lc", command]
+
+
+def _clean_output(text: str) -> str:
+    """Drop PowerShell's CLIXML stderr wrapper (#< CLIXML ... <Objs>...</Objs>), keeping any error text in it."""
+    if "#< CLIXML" not in text:
+        return text
+    head, _, xml = text.partition("#< CLIXML")
+    errors = re.findall(r'<S S="Error">(.*?)</S>', xml, re.S)
+    msg = (
+        "".join(errors)
+        .replace("_x000D__x000A_", "\n")
+        .replace("_x000D_", "")
+        .replace("_x000A_", "\n")
+    )
+    return (head.rstrip() + ("\n" + msg.strip() if msg.strip() else "")).strip()
 
 
 def run(command: str, timeout: int = 120) -> tuple[int, str]:
@@ -349,7 +390,7 @@ def run(command: str, timeout: int = 120) -> tuple[int, str]:
             else (exc.stdout or "")
         )
         return 124, (text + f"\n[stopped after {timeout} s]")[-4000:]
-    return out.returncode, (out.stdout + out.stderr)[-4000:]
+    return out.returncode, _clean_output(out.stdout + out.stderr)[-4000:]
 
 
 def run_in_terminal(command: str) -> bool:
@@ -405,6 +446,7 @@ AGENT_PROMPT = """You are Jarvis, operating the user's {os} desktop by looking a
 Goal: {goal}
 {approved}
 The screenshot is {w}x{h} pixels; {coords}.
+{front}
 Ignore the small "Jarvis" assistant panel/knot; never click or type in it.
 
 Steps so far:
@@ -415,10 +457,14 @@ Look carefully at the current screenshot and choose ONE next action. Reply JSON 
 Include only the fields your action uses (leave out empty ones). Keep "thought" short: it costs time.
 Rules:
 - Never type numbers or facts you made up: use only what the goal gives you or what you can read on screen; if you lack them, reply "ask" or "done" saying so.
+- Never try to solve a CAPTCHA or "I'm not a robot" check (no clicking its box or images): reply "ask" so the user does it.
+- Numbered items ("2nd result", "third video") count only the real results of that list: skip ads, "Sponsored" items, AI summaries/overviews, Shorts or Mix shelves and side panels. If the item with that number is not visible yet, scroll down to find it; never pick a different one because it is visible.
+- If the page is blank or still loading, use "wait" (never open the same page again).
 - Only click elements you can actually see in the screenshot; never assume a button is there. Video players hide their controls while playing: to start a PAUSED video, click the middle of the picture. A video page that shows a picture, an ad or a progress bar is already playing: don't click the player (that pauses it).
 - Base every decision on what is actually visible now; if the last action didn't work, try something DIFFERENT (never repeat the same action).
 - Never type into a terminal window unless the goal is explicitly about the terminal. If the app you need isn't in front, bring it to the front first (click its window, or press "super", type its name and press Enter).
 - "type" clicks the field named in "target", then types "text" into it (one step; no separate click needed).
+- New text (a note, a draft) goes into an EMPTY document or field. If the open document already has text in it, first open a new one (most editors: key ctrl+n, or their "+" new-tab button); never add to text that was already there.
 - "open_url" opens a website in the user's default browser (use it to go to a site that isn't open yet).
 - To type into a field, use "type" with "target" = that field (add "\\n" at the end of "text" to press Enter).
 - Words like "2nd", "first" or "that one" refer to the screen as it was when the task started (step 1). Once your action has done the goal (e.g. after you clicked a video, its video page is now open), reply "done": never redo the goal on the new page.
@@ -427,7 +473,79 @@ Rules:
 
 
 # The overlay worm (Electron polls /api/live/worm). x/y are screen pixels.
-WORM: dict = {"seq": 0, "active": False, "kind": "idle", "x": 0, "y": 0, "text": ""}
+# "screen": the agent's monitor (left, top, width, height) in physical desktop pixels; x/y are relative to it.
+WORM: dict = {
+    "seq": 0,
+    "active": False,
+    "kind": "idle",
+    "x": 0,
+    "y": 0,
+    "text": "",
+    "screen": None,
+}
+
+
+def wait_until_settled(max_wait: float = 8.0) -> None:
+    """After opening a page: wait until the screen stops changing (it has loaded), at most ``max_wait``."""
+    import time as _t
+
+    try:
+        desk = Desktop()
+    except ScreenError:
+        _t.sleep(2.0)
+        return
+    try:
+        end = _t.monotonic() + max_wait
+        prev = desk.shot(SHOT_W, SHOT_ALIGN)[0]
+        while _t.monotonic() < end:
+            _t.sleep(0.7)
+            cur = desk.shot(SHOT_W, SHOT_ALIGN)[0]
+            change = screen_change(prev, cur)
+            if change is not None and change < 0.02:
+                return
+            prev = cur
+    finally:
+        desk.close()
+
+
+def bring_new_window_here(
+    before: tuple[dict[int, str], int], wait: float = 4.0
+) -> None:
+    """After Jarvis opened an app or page: bring what it opened to the front of the agent's monitor
+    (``JARVIS_MONITOR``), maximised, so the agent sees it and not whatever was in front.
+
+    ``before`` is ``desktop_win.window_snapshot()`` taken just before opening. What was opened is
+    found as: a new window (an app starting), else a window whose title changed (a browser that
+    was already open puts the page in a new tab), else the window that came to the front.
+    Nothing happens without ``JARVIS_MONITOR``."""
+    if not IS_WIN or not os.getenv("JARVIS_MONITOR", "").strip():
+        return
+    import time as _t
+
+    from app.live import desktop_win as dw
+
+    area = dw.pick_monitor(dw.monitors(), os.getenv("JARVIS_MONITOR", ""))
+    old_titles, old_front = before
+    end = _t.monotonic() + wait
+    while _t.monotonic() < end:
+        now = dw.window_titles()
+        new = [h for h in now if h not in old_titles]
+        if new:
+            _t.sleep(
+                0.6
+            )  # an app restoring several windows (Notepad tabs, a browser) opens them together
+            new = [h for h in dw.window_titles() if h not in old_titles]
+        changed = [h for h, t in now.items() if h in old_titles and old_titles[h] != t]
+        front = dw.foreground_window()
+        targets = new or changed or ([front] if front and front != old_front else [])
+        if targets:
+            for hwnd in targets:
+                dw.move_window_to(hwnd, area)
+            dw.bring_to_front(targets[-1])
+            return
+        _t.sleep(0.15)
+
+
 _worm_pos = [0.0, 0.0]
 
 
@@ -582,6 +700,35 @@ def _t_pause(seconds: float) -> None:
     time.sleep(seconds)
 
 
+HUMAN_CHECK = re.compile(
+    r"captcha|not a robot|i'?m not a robot|are you (a )?human|verify (that )?you('| a)re (a )?human|"
+    r"human verification|bot check|unusual traffic",
+    re.I,
+)
+
+
+def _check_result(goal: str, image: bytes) -> str:
+    """After a one-click task changed the page: what really happened, in one sentence.
+
+    A big screen change isn't success: it can be a CAPTCHA, an error or a sign-in page
+    (Google answered an automated window with "I'm not a robot")."""
+    prompt = (
+        f"Goal: {goal}\nThis is the screen right after the click. Did it achieve the goal? "
+        'If the screen shows a CAPTCHA / "I\'m not a robot", an error, a sign-in or consent page, '
+        "it did NOT. Reply JSON only: "
+        '{"done": true|false, "say": "<one short sentence for the user, only what is visible>"}'
+    )
+    try:
+        data = json.loads(_vlm(prompt, image, json_mode=True, max_tokens=80))
+    except (json.JSONDecodeError, ScreenError, llm.LLMError):
+        return "I clicked it and the page changed, but I couldn't check the result."
+    say = str(data.get("say") or "").strip()
+    log.info(f"[agent] result check: done={data.get('done')} {say}")
+    if data.get("done") is True:
+        return say or "Done, it's open."
+    return (say or "That didn't work.") + " I stopped there."
+
+
 def cancel() -> None:
     """Stop a running screen task (the user said stop)."""
     CANCEL.set()
@@ -617,6 +764,7 @@ def computer_task(
     repeats = 0
     desk = Desktop()
     home = (desk.sw - 40, desk.sh - 40)  # the knot's corner
+    WORM["screen"] = [getattr(desk, "ox", 0), getattr(desk, "oy", 0), desk.sw, desk.sh]
     _worm_pos[0], _worm_pos[1] = home
     worm("start", *home)
     try:
@@ -625,6 +773,7 @@ def computer_task(
                 return "Stopped.", None, steps
             image, w, h = desk.shot(SHOT_W, SHOT_ALIGN)
             prompt = AGENT_PROMPT.format(
+                front=front_window_fact(),
                 os=os_label(),
                 goal=goal,
                 w=w,
@@ -642,6 +791,18 @@ def computer_task(
                 continue
             kind = str(act.get("action", "")).lower()
             thought = str(act.get("thought", ""))[:160]
+            if kind not in {"done", "ask"} and HUMAN_CHECK.search(
+                f"{act.get('target') or ''} {thought} {act.get('say') or ''}"
+            ):
+                # Bot checks are the user's to answer, never Jarvis's (it once clicked through
+                # a whole image grid). Stop and hand over.
+                log.info(f"[agent] stopped at a human check: {thought}")
+                return (
+                    "The page is asking to prove you're human (a CAPTCHA). I don't answer those: "
+                    "please do it yourself, then ask me again.",
+                    None,
+                    steps,
+                )
             if kind in {"done", "ask"}:
                 log.info(f"[agent] {kind}: {act.get('say') or thought}")
             if kind == "done":
@@ -748,12 +909,16 @@ def computer_task(
             if one_click and kind in {"click", "double_click"}:
                 for _wait in range(5):  # the page may take a few seconds to load
                     _t_pause(1.0)
-                    change = screen_change(image, desk.shot(SHOT_W, SHOT_ALIGN)[0])
+                    after = desk.shot(SHOT_W, SHOT_ALIGN)[0]
+                    change = screen_change(image, after)
                     if change is not None and change > 0.4:
-                        log.info(
-                            f"[agent] screen changed {change:.0%} after the click: done"
+                        log.info(f"[agent] screen changed {change:.0%} after the click")
+                        _t_pause(1.0)  # let it finish loading before judging it
+                        return (
+                            _check_result(goal, desk.shot(SHOT_W, SHOT_ALIGN)[0]),
+                            None,
+                            steps,
                         )
-                        return "Done, it's open.", None, steps
                 continue
             _t_pause(2.0 if kind in {"wait", "open_url"} else 0.6)
         return (

@@ -221,9 +221,19 @@ let wormWindow = null;
 let wormVisible = false;
 let wormLastActive = 0;
 
+// The display the agent works on: the backend reports its monitor in physical pixels ("screen").
+let wormScreen = null;
+function wormDisplay() {
+  if (wormScreen && process.platform === 'win32' && screen.screenToDipPoint) {
+    const dip = screen.screenToDipPoint({ x: wormScreen[0] + 1, y: wormScreen[1] + 1 });
+    return screen.getDisplayNearestPoint(dip);
+  }
+  return screen.getPrimaryDisplay();
+}
+
 function ensureWormWindow() {
   if (wormWindow && !wormWindow.isDestroyed()) return wormWindow;
-  const b = screen.getPrimaryDisplay().bounds;
+  const b = wormDisplay().bounds;
   wormWindow = new BrowserWindow({
     x: b.x, y: b.y, width: b.width, height: b.height,
     frame: false, transparent: true, focusable: false, alwaysOnTop: true,
@@ -256,6 +266,12 @@ async function pollWorm() {
   }
   const now = Date.now();
   if (state.active) wormLastActive = now;
+  if (JSON.stringify(state.screen || null) !== JSON.stringify(wormScreen)) {
+    wormScreen = state.screen || null;  // moved to another monitor: rebuild the overlay there
+    if (wormWindow && !wormWindow.isDestroyed()) wormWindow.destroy();
+    wormWindow = null;
+    wormVisible = false;
+  }
   const win = state.active || wormVisible ? ensureWormWindow() : null;
   if (state.active && !wormVisible) {
     win.showInactive();
@@ -264,7 +280,7 @@ async function pollWorm() {
   }
   if (win && !win.isDestroyed()) {
     // The backend works in physical pixels; Electron windows in DIPs (differs at 125%/150% scaling).
-    const scale = screen.getPrimaryDisplay().scaleFactor || 1;
+    const scale = wormDisplay().scaleFactor || 1;
     win.webContents.send('worm:state', { ...state, x: state.x / scale, y: state.y / scale });
   }
   if (!state.active && wormVisible && now - wormLastActive > 1500) {

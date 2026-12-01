@@ -43,6 +43,7 @@ def main() -> int:
         screen.COORDS = mode.split("+")[0]
         for color, (_rgb, (cx, cy)) in TARGETS.items():
             prompt = screen.AGENT_PROMPT.format(
+                front="",
                 os="test", goal=f"click the {color} square", w=W, h=H, coords=screen.coord_hint(W, H),
                 approved="", steps="(none yet)", points=screen.point_fields(),
             )
