@@ -136,3 +136,4 @@ They never touch the real screen, mic, model or processes, and they run in CI wi
   - after `xdg-open`, the browser may stay behind the terminal;
   - the screen agent was verified on Windows only.
 - **Approval in the browser loop:** a browser step that needs approval is asked about on its own, and a "yes" runs only that step. Ask again for the rest of the task.
+- **Two routers:** live requests are routed by `brain.py`, not by the W3 planner and the W4 executor. It reuses the W4 browser policy and protected app list. Next step: send live tool calls through the W4 executor, so approvals and the audit trail are shared.
