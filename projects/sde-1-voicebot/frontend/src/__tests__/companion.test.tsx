@@ -233,17 +233,27 @@ describe('Companion end to end (App + FixtureSessionClient)', () => {
     ]);
   });
 
-  it('the knot toggles listening through the listen route', async () => {
+  it('arms "Hey Jarvis" on launch and the knot means talk now', async () => {
     const client = new FixtureSessionClient();
+    Object.assign(client, { getHealth: async () => ({ mode: 'live' }) });
     const spy = vi.spyOn(client, 'setListening');
     render(<App customClient={client} initialExpanded />);
+    await waitFor(() => expect(spy.mock.calls.map((c) => c[1])).toEqual(['start']));
     const knot = screen.getByTestId('listen-button');
     fireEvent.click(knot);
-    await waitFor(() => expect(knot).toHaveAttribute('aria-pressed', 'true'));
+    await waitFor(() => expect(spy.mock.calls.map((c) => c[1])).toEqual(['start', 'talk']));
     expect(screen.getByTestId('companion-state')).toHaveTextContent('Listening');
-    fireEvent.click(knot);
-    await waitFor(() => expect(knot).toHaveAttribute('aria-pressed', 'false'));
-    expect(spy.mock.calls.map((c) => c[1])).toEqual(['start', 'stop']);
+  });
+
+  it('with a mock backend nothing is armed on launch and the knot starts listening', async () => {
+    const client = new FixtureSessionClient();
+    Object.assign(client, { getHealth: async () => ({ mode: 'mock' }) });
+    const spy = vi.spyOn(client, 'setListening');
+    render(<App customClient={client} initialExpanded />);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('listen-button'));
+    await waitFor(() => expect(spy.mock.calls.map((c) => c[1])).toEqual(['start']));
   });
 
   it('Alt+N collapses to the knot and back; Alt+L listens', async () => {

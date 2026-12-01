@@ -185,7 +185,8 @@ async def correlation_and_limits_middleware(
 
     # 1. Local Auth Boundary check (VOICEBOT_LAUNCH_TOKEN)
     if settings.launch_token and request.url.path.startswith("/api/"):
-        if request.url.path != "/api/health":
+        # /api/bridge authenticates with the token in its first WebSocket message.
+        if request.url.path not in ("/api/health", "/api/bridge"):
             auth_header = request.headers.get("Authorization")
             expected_auth = f"Bearer {settings.launch_token}"
             if not auth_header or auth_header.strip() != expected_auth:
@@ -846,6 +847,22 @@ async def health() -> dict[str, Any]:
     return aggregated.model_dump(mode="json")
 
 
+class _NoWormLog(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/api/live/worm" not in record.getMessage()
+
+
+logging.getLogger("uvicorn.access").addFilter(_NoWormLog())
+
+
+@app.get("/api/live/worm", include_in_schema=False)
+async def live_worm() -> dict[str, Any]:
+    """Where the on-screen thread points (live mode; the Electron overlay polls it)."""
+    from app.live import screen as live_screen
+
+    return dict(live_screen.WORM)
+
+
 @app.get(
     "/api/ready",
     responses={
@@ -1306,10 +1323,10 @@ async def create_session_turn(
     """Submit a user conversational turn and obtain assistant response."""
     corr_id = getattr(request.state, "correlation_id", f"corr-{uuid.uuid4().hex[:16]}")
     current_session_id.set(session_id)
-    return session_service.create_turn(
-        session_id,
-        body,
-        correlation_id=corr_id,
+    from starlette.concurrency import run_in_threadpool
+
+    return await run_in_threadpool(
+        session_service.create_turn, session_id, body, correlation_id=corr_id
     )
 
 
@@ -1389,7 +1406,11 @@ async def get_turn_speech_audio(
 ) -> Response:
     """Retrieve speech WAV audio for a conversational turn."""
     current_session_id.set(session_id)
-    audio_bytes = session_service.get_turn_speech(session_id, turn_id)
+    from starlette.concurrency import run_in_threadpool
+
+    audio_bytes = await run_in_threadpool(
+        session_service.get_turn_speech, session_id, turn_id
+    )
     return Response(
         content=audio_bytes,
         media_type="audio/wav",

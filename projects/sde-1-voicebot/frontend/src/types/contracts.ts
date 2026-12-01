@@ -240,6 +240,8 @@ export interface TurnResponse {
   workflow?: WorkflowResult | null;
   error_code?: string | null;
   spoken_text?: string | null;
+  /** What the user said or typed (live mode). */
+  user_text?: string | null;
 }
 
 export type BrowserActionKind =

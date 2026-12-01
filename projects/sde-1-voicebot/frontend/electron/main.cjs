@@ -22,6 +22,7 @@ try {
   // Allows testing main.cjs pure functions in Node/Vitest without GUI binary
 }
 const { app, BrowserWindow, ipcMain, screen, protocol, net } = electron;
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { getCompanionBounds, getNotchBounds } = require('./bounds.cjs');
@@ -39,7 +40,16 @@ const {
 
 // On Linux, launch under XWayland so always-on-top and positioning work on GNOME Wayland
 if (app && process.platform === 'linux') {
-  app.commandLine.appendSwitch('ozone-platform', 'x11');
+  // Electron's X11 path can't create windows on GNOME 50 + this hybrid GPU, so use
+  // native Wayland (GNOME then picks the position; drag the knot to move it, and
+  // Alt+Space > "Always on Top" pins it). JARVIS_OZONE=x11 forces the old path.
+  app.commandLine.appendSwitch(
+    'ozone-platform',
+    process.env.JARVIS_OZONE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')
+  );
+  // Hybrid Intel+NVIDIA laptops crash Electron's GPU process under XWayland; the
+  // companion is tiny, so software rendering is fine.
+  if (process.env.JARVIS_GPU === '0') app.disableHardwareAcceleration();
 }
 
 if (protocol && typeof protocol.registerSchemesAsPrivileged === 'function') {
@@ -52,7 +62,7 @@ if (protocol && typeof protocol.registerSchemesAsPrivileged === 'function') {
 }
 
 // Per-launch token: kept in this process and passed to the sidecar explicitly.
-const launchToken = generateLaunchToken();
+const launchToken = process.env.JARVIS_TOKEN || generateLaunchToken();
 const backendPort = resolveBackendPort(process.env);
 const backendUrl = backendOrigin(backendPort);
 const distDir = path.join(__dirname, '../dist');
@@ -68,6 +78,10 @@ function startBackend(options = {}) {
   const backendDir = options.backendDir || path.resolve(__dirname, '../../backend');
   const spawnFn = options.spawnFn;
 
+  // JARVIS_BACKEND_LOG (set by jarvis.ps1): keep the backend's output in a file as well.
+  const backendLog = process.env.JARVIS_BACKEND_LOG
+    ? fs.createWriteStream(process.env.JARVIS_BACKEND_LOG, { flags: 'a' })
+    : null;
   sidecarHandle = startBackendSidecar({
     backendDir,
     token: launchToken,
@@ -82,6 +96,7 @@ function startBackend(options = {}) {
     },
     onLog: (line) => {
       process.stdout.write(`[backend] ${line}`);
+      backendLog?.write(line);
       options.onLog?.(line);
     },
     onError: (err) => {
@@ -167,6 +182,11 @@ function createWindow() {
     webPreferences: buildWebPreferences(path.join(__dirname, 'preload.cjs')),
   });
   lockDownWindow(mainWindow);
+  // Keep Jarvis's own panel out of screen captures, so the screen agent never reads its chat
+  // (e.g. the user's request bubble) as part of the screen. Windows only; it shows as black there.
+  if (process.platform === 'win32') mainWindow.setContentProtection(true);
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => console.log('[jarvis] load failed', code, desc, url));
+  mainWindow.webContents.on('console-message', (_e, level, message) => { if (level >= 2) console.log('[renderer]', message); });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -191,6 +211,66 @@ function createWindow() {
   });
 
   return mainWindow;
+}
+
+// ------------------------------------------------------------------ worm overlay
+// A transparent, click-through, full-screen window where Jarvis's worm crawls to
+// whatever the screen agent is about to click or type into. Shown only while a
+// screen task runs; state is polled from the backend (/api/live/worm).
+let wormWindow = null;
+let wormVisible = false;
+let wormLastActive = 0;
+
+function ensureWormWindow() {
+  if (wormWindow && !wormWindow.isDestroyed()) return wormWindow;
+  const b = screen.getPrimaryDisplay().bounds;
+  wormWindow = new BrowserWindow({
+    x: b.x, y: b.y, width: b.width, height: b.height,
+    frame: false, transparent: true, focusable: false, alwaysOnTop: true,
+    skipTaskbar: true, hasShadow: false, resizable: false, show: false,
+    // Windows: explicit bounds instead of fullscreen, which would steal focus and hide the taskbar.
+    fullscreen: process.platform !== 'win32', backgroundColor: '#00000000',
+    webPreferences: buildWebPreferences(path.join(__dirname, 'worm-preload.cjs')),
+  });
+  wormWindow.setIgnoreMouseEvents(true);
+  if (process.platform === 'win32') {
+    wormWindow.setAlwaysOnTop(true, 'screen-saver');
+    // Keep the worm out of screenshots (WDA_EXCLUDEFROMCAPTURE) so the vision model never sees it.
+    wormWindow.setContentProtection(true);
+  }
+  lockDownWindow(wormWindow);
+  wormWindow.loadURL(`${APP_ORIGIN}/worm.html`);
+  wormWindow.on('closed', () => { wormWindow = null; wormVisible = false; });
+  return wormWindow;
+}
+
+async function pollWorm() {
+  if (!isBackendReadyState) return;
+  let state;
+  try {
+    const res = await fetch(`${backendUrl}/api/live/worm`, { headers: { Authorization: `Bearer ${launchToken}` } });
+    if (!res.ok) return;
+    state = await res.json();
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  if (state.active) wormLastActive = now;
+  const win = state.active || wormVisible ? ensureWormWindow() : null;
+  if (state.active && !wormVisible) {
+    win.showInactive();
+    win.setIgnoreMouseEvents(true);
+    wormVisible = true;
+  }
+  if (win && !win.isDestroyed()) {
+    // The backend works in physical pixels; Electron windows in DIPs (differs at 125%/150% scaling).
+    const scale = screen.getPrimaryDisplay().scaleFactor || 1;
+    win.webContents.send('worm:state', { ...state, x: state.x / scale, y: state.y / scale });
+  }
+  if (!state.active && wormVisible && now - wormLastActive > 1500) {
+    win.hide();
+    wormVisible = false;
+  }
 }
 
 // Register IPC handlers
@@ -228,6 +308,7 @@ if (app) {
       startBackend();
     }
     createWindow();
+    if (process.env.JARVIS_LIVE === '1') setInterval(pollWorm, 60);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {

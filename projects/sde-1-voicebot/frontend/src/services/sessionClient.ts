@@ -57,8 +57,10 @@ export interface SessionClient {
   createTurn?(sessionId: string, request: TurnRequest, signal?: AbortSignal): Promise<TurnResponse>;
   /** GET /api/sessions/{id}/capture. */
   getCaptureStatus?(sessionId: string, signal?: AbortSignal): Promise<CaptureStatus>;
-  /** POST /api/sessions/{id}/listen with {"action": "start" | "stop"}. */
-  setListening?(sessionId: string, action: 'start' | 'stop', signal?: AbortSignal): Promise<CaptureStatus>;
+  /** GET /api/health: `mode` is "live" when the backend runs the real models (JARVIS_LIVE=1). */
+  getHealth?(signal?: AbortSignal): Promise<{ mode: 'mock' | 'live' }>;
+  /** POST /api/sessions/{id}/listen with {"action": "start" | "stop" | "talk"}. */
+  setListening?(sessionId: string, action: 'start' | 'stop' | 'talk', signal?: AbortSignal): Promise<CaptureStatus>;
   /** GET /api/sessions/{id}/turns/{turn_id}/speech: WAV audio, or null when TTS is off (404). */
   getTurnSpeech?(sessionId: string, turnId: string, signal?: AbortSignal): Promise<Blob | null>;
   subscribeToEvents?(
@@ -468,6 +470,15 @@ export class HttpSessionClient implements SessionClient {
     return validateApprovalRequest(payload, sessionId);
   }
 
+  async getHealth(signal?: AbortSignal): Promise<{ mode: 'mock' | 'live' }> {
+    const payload = await this.send('/api/health', { method: 'GET', signal }, 'global', 'health');
+    const mode = (payload as { mode?: unknown } | null)?.mode;
+    if (mode !== 'mock' && mode !== 'live') {
+      throw new NetworkError('Backend health has no valid mode');
+    }
+    return { mode };
+  }
+
   async createSession(signal?: AbortSignal): Promise<{ session_id: string; state: SessionLifecycleState }> {
     const payload = await this.send('/api/sessions', { method: 'POST', body: '{}', signal }, 'global', 'session create');
     if (!payload || typeof payload !== 'object' || typeof (payload as { session_id?: unknown }).session_id !== 'string') {
@@ -497,7 +508,7 @@ export class HttpSessionClient implements SessionClient {
     return validateCaptureStatus(payload, sessionId);
   }
 
-  async setListening(sessionId: string, action: 'start' | 'stop', signal?: AbortSignal): Promise<CaptureStatus> {
+  async setListening(sessionId: string, action: 'start' | 'stop' | 'talk', signal?: AbortSignal): Promise<CaptureStatus> {
     const payload = await this.send(
       `/api/sessions/${encodeURIComponent(sessionId)}/listen`,
       { method: 'POST', body: JSON.stringify({ action }), signal },
@@ -882,8 +893,8 @@ export class FixtureSessionClient implements SessionClient {
     return this.captureStatus(sessionId);
   }
 
-  async setListening(sessionId: string, action: 'start' | 'stop'): Promise<CaptureStatus> {
-    this.captureState = action === 'start' ? 'listening' : 'stopped';
+  async setListening(sessionId: string, action: 'start' | 'stop' | 'talk'): Promise<CaptureStatus> {
+    this.captureState = action === 'stop' ? 'stopped' : 'listening';
     const status = this.captureStatus(sessionId);
     this.pushEvent(sessionId, 'audio.capture', 'audio', status);
     return status;

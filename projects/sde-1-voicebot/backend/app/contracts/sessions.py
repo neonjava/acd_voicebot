@@ -234,7 +234,8 @@ class HealthResponse(ContractModel):
     """Aggregated health status covering all module gateways."""
 
     status: OverallHealthStatus
-    mode: Literal["mock"] = "mock"
+    # "live" when JARVIS_LIVE=1 runs the real models, mic and screen (app/live).
+    mode: Literal["mock", "live"] = "mock"
     modules: dict[str, ModuleHealthStatus]
 
 
@@ -302,6 +303,7 @@ class TurnResponse(ContractModel):
     workflow: WorkflowResult | None = None
     error_code: str | None = None
     spoken_text: str | None = Field(default=None, max_length=300)
+    user_text: str | None = Field(default=None, max_length=2000)
 
     @model_validator(mode="after")
     def fields_match_kind(self) -> Self:
@@ -330,7 +332,7 @@ class CaptureListenRequest(ContractModel):
 
     model_config = ConfigDict(json_schema_extra={"examples": [{"action": "start"}]})
 
-    action: Literal["start", "stop"]
+    action: Literal["start", "stop", "talk"]
 
 
 class AudioCaptureEvent(EventEnvelope[CaptureStatus]):

@@ -102,6 +102,18 @@
     return SENSITIVE_HINT.test(hints);
   }
 
+  // A link's absolute URL (so Jarvis can tell videos, results and pages apart), else null.
+  function hrefOf(el) {
+    if (el.tagName !== 'A') return null;
+    const href = String(el.href || '');
+    return /^https?:/i.test(href) ? href.slice(0, 2048) : null;
+  }
+
+  function inView(el, win) {
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.right > 0 && r.top < (win.innerHeight || 0) && r.left < (win.innerWidth || 0);
+  }
+
   function box(el) {
     const r = el.getBoundingClientRect();
     const n = (v) => Math.max(0, Math.round(v || 0));
@@ -124,6 +136,8 @@
         ...box(el),
         editable: isEditable(el),
         sensitive: isSensitive(el),
+        href: hrefOf(el),
+        in_view: inView(el, win),
       });
     }
     const text = clip(doc.body ? doc.body.innerText ?? doc.body.textContent : '', MAX_TEXT);

@@ -80,6 +80,7 @@ export const SpeechBubble: React.FC<SpeechBubbleProps> = ({ userQuery, turnRespo
       )}
       {turnResponse?.kind === 'clarify' && (
         <div className="turn-reply turn-clarify" data-testid="turn-clarify">
+          {turnResponse.answer ? <pre className="turn-detail">{turnResponse.answer}</pre> : null}
           <p>{turnResponse.clarify}</p>
         </div>
       )}

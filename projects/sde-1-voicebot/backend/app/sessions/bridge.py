@@ -41,6 +41,8 @@ class BrowserBridge:
         self._lock = asyncio.Lock()
         self._pending_action: dict[str, asyncio.Future[BrowserActionResult]] = {}
         self._in_flight_lock = asyncio.Lock()
+        # The server's event loop, so worker threads (live mode) can schedule perform().
+        self.loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def is_connected(self) -> bool:
@@ -49,6 +51,7 @@ class BrowserBridge:
 
     async def handle_connection(self, websocket: WebSocket) -> None:
         """Handle incoming WebSocket connection from the browser extension."""
+        self.loop = asyncio.get_running_loop()
         async with self._lock:
             if self._active_socket is not None or self._connecting:
                 # Refuse second extension connection

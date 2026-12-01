@@ -61,6 +61,9 @@ export interface AppProps {
   initialExpanded?: boolean;
 }
 
+// Live mode: how many event ids the poller remembers to skip repeats.
+const MAX_SEEN_EVENTS = 500;
+
 const SUGGESTIONS = ['What is using the most RAM?', 'Open YouTube and play lo-fi music'];
 
 const CLIENT_MODES: [ClientSourceMode, string][] = [
@@ -91,6 +94,8 @@ export const App: React.FC<AppProps> = ({ customClient, initialExpanded }) => {
   });
 
   // Track backend sidecar readiness before allowing the first start in Electron desktop app
+  // True when /api/health says the backend runs the real models (JARVIS_LIVE=1).
+  const [liveBackend, setLiveBackend] = useState(false);
   const [isBackendReady, setIsBackendReady] = useState<boolean>(() => {
     if (!isElectronApp) return true;
     return Boolean(window.voicebot?.isBackendReady?.());
@@ -299,8 +304,16 @@ export const App: React.FC<AppProps> = ({ customClient, initialExpanded }) => {
       if (evt.event_type === 'audio.capture') {
         const status = validateCaptureStatus(evt.payload, evt.session_id);
         setCaptureStatus(status);
-        if (status.state === 'listening' || status.state === 'capturing') {
-          setMascotState((cur) => (cur === 'idle' || cur === 'done' ? 'listening' : cur));
+        if (status.state === 'capturing') {
+          setMascotState('listening');
+          setStatusMessage('Listening…');
+          setStepActions([]);
+        } else if (status.state === 'paused') {
+          setMascotState('thinking');
+          setStatusMessage('Thinking…');
+        } else if (status.state === 'listening') {
+          setMascotState((cur) => (cur === 'idle' || cur === 'thinking' ? 'listening' : cur));
+          setStatusMessage((cur) => (cur === 'Thinking…' || cur === 'Listening…' ? null : cur));
         } else {
           setMascotState((cur) => (cur === 'listening' ? 'idle' : cur));
         }
@@ -309,6 +322,20 @@ export const App: React.FC<AppProps> = ({ customClient, initialExpanded }) => {
       if (evt.event_type === 'assistant.turn') {
         const turn = validateTurnResponse(evt.payload, evt.session_id);
         setTurnResponse(turn);
+        if (turn.user_text) setUserQuery(turn.user_text);
+        if (turn.kind === 'answer') setMascotState('done');
+        else if (turn.kind === 'clarify') setMascotState('idle');
+        else if (turn.kind === 'error') {
+          setMascotState('error');
+          setError({
+            type: 'backend',
+            title: 'Jarvis',
+            message: turn.answer || turnErrorMessage(turn.error_code ?? 'UNKNOWN'),
+            code: turn.error_code ?? undefined,
+          });
+        }
+        if (turn.kind !== 'error') setError(null);
+        setStatusMessage(null);
         if (turn.kind === 'proposal' && turn.approvals.length > 0) {
           setPendingApproval(turn.approvals.find((a) => a.status === 'pending') ?? null);
         }
@@ -434,7 +461,8 @@ export const App: React.FC<AppProps> = ({ customClient, initialExpanded }) => {
         const turn = await client.createTurn(sid, { text: trimmed });
         setTurnResponse(turn);
         proposalPlanRef.current = turn.approvals[0]?.plan_id ?? null;
-        void playSpeech(sid, turn);
+        // A live backend speaks through the PC's speakers itself; don't play it twice.
+        if (!liveBackend) void playSpeech(sid, turn);
 
         if (turn.kind === 'proposal') {
           const pending = turn.approvals.find((a) => a.status === 'pending') ?? null;
@@ -465,14 +493,97 @@ export const App: React.FC<AppProps> = ({ customClient, initialExpanded }) => {
         setStatusMessage(null);
       }
     },
-    [getClient, ensureSession, playSpeech]
+    [getClient, ensureSession, playSpeech, liveBackend]
   );
 
   /** The knot: start or stop listening for "Hey Jarvis" (POST /api/sessions/{id}/listen). */
+  // Live mode (real backend): arm "Hey Jarvis" on launch and follow the session's
+  // event stream, so voice turns, browser steps and mic state show up on their own.
+  const liveSeqRef = useRef(0);
+  const liveSeenRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (clientMode !== 'http' || !isBackendReady) return;
+    const client = getClient();
+    if (!client.getHealth) return;
+    let cancelled = false;
+    client
+      .getHealth()
+      .then((h) => {
+        if (!cancelled) setLiveBackend(h.mode === 'live');
+      })
+      .catch(() => {
+        // health unknown: behave as the mock backend
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clientMode, isBackendReady, getClient]);
+  useEffect(() => {
+    if (!liveBackend) return;
+    const client = getClient();
+    if (!client.getEvents || !client.createSession) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      if (cancelled) return;
+      try {
+        const sid = await ensureSession();
+        const res = await client.getEvents!(sid, liveSeqRef.current);
+        for (const evt of res.events) {
+          if (liveSeenRef.current.has(evt.event_id)) continue;
+          liveSeenRef.current.add(evt.event_id);
+          if (liveSeenRef.current.size > MAX_SEEN_EVENTS) {
+            // Keep the newest ids only: a long session must not grow this set forever.
+            const oldest = liveSeenRef.current.values().next().value;
+            if (oldest !== undefined) liveSeenRef.current.delete(oldest);
+          }
+          if (
+            evt.event_type === 'assistant.turn' ||
+            evt.event_type === 'audio.capture' ||
+            evt.event_type === 'browser.action'
+          ) {
+            applyLiveEvent(evt);
+            if (evt.event_type === 'assistant.turn') toggleExpanded(true);
+          }
+        }
+        liveSeqRef.current = res.from_sequence + res.events.length;
+      } catch {
+        // backend restarting or busy: try again on the next tick
+      }
+      if (!cancelled) timer = setTimeout(() => void tick(), 400);
+    };
+    (async () => {
+      try {
+        const sid = await ensureSession();
+        if (client.setListening) {
+          const status = await client.setListening(sid, 'start');
+          if (!cancelled) {
+            setCaptureStatus(status);
+            if (status.state === 'listening') {
+              setMascotState('listening');
+              setStatusMessage(null);
+            }
+          }
+        }
+      } catch {
+        // mic not available: typing still works
+      }
+      void tick();
+    })();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [liveBackend, getClient, ensureSession, applyLiveEvent, toggleExpanded]);
+
   const handleListenTrigger = useCallback(async () => {
     const client = getClient();
     const listening = captureStatus?.state === 'listening' || captureStatus?.state === 'capturing';
-    const action = listening ? 'stop' : 'start';
+    const action: 'start' | 'stop' | 'talk' = liveBackend ? 'talk' : listening ? 'stop' : 'start';
+    if (action === 'talk') {
+      setMascotState('listening');
+      setStatusMessage('Listening…');
+    }
     if (action === 'start') {
       setMascotState('listening');
       setStatusMessage('Listening ("Hey Jarvis")...');
@@ -493,7 +604,7 @@ export const App: React.FC<AppProps> = ({ customClient, initialExpanded }) => {
       setMascotState('error');
       setError(formatErrorToState(err));
     }
-  }, [getClient, ensureSession, captureStatus]);
+  }, [getClient, ensureSession, captureStatus, liveBackend]);
 
   const handleStart = useCallback(async () => {
     // A previous session's live poller (for example one left after a failure) must

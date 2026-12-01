@@ -620,9 +620,11 @@ class SessionService:
         else:
             overall = "degraded"
 
+        from app import live
+
         return HealthResponse(
             status=overall,
-            mode="mock",
+            mode="live" if live.enabled() else "mock",
             modules=modules,
         )
 
@@ -1010,7 +1012,7 @@ class SessionService:
     def set_listen_action(
         self,
         session_id: str,
-        action: Literal["start", "stop"],
+        action: Literal["start", "stop", "talk"],
         *,
         correlation_id: str | None = None,
         now: datetime | None = None,
@@ -1031,6 +1033,22 @@ class SessionService:
             ts = ts.replace(tzinfo=timezone.utc)
         cid = correlation_id or f"corr-{uuid.uuid4().hex[:16]}"
 
+        from app import live
+
+        if live.enabled():
+            voice = live.get_voice()
+            if action == "stop":
+                voice.stop()
+            else:
+                voice.start(self, session_id)
+                if action == "talk":
+                    voice.talk()
+            current = self.get_capture_status(session_id)
+            if voice.error:
+                return current.model_copy(update={"state": "stopped"})
+            return current.model_copy(update={"source": "mic"})
+        if action == "talk":
+            action = "start"
         current = self.get_capture_status(session_id)
         new_state = "listening" if action == "start" else "stopped"
         updated = current.model_copy(update={"state": new_state})
@@ -1082,6 +1100,20 @@ class SessionService:
             text=turn_request.text,
             at=ts,
         )
+        from app import live
+
+        if live.enabled():
+            history = list(self._conversation_turns.get(session_id, []))
+            turn_resp = live.get_brain().answer(
+                self, session_id, turn_id, turn_request, history
+            )
+            turn_resp = turn_resp.model_copy(update={"user_text": turn_request.text})
+            self._store_turn(session_id, turn_id, user_turn, turn_resp, cid, ts)
+            if turn_resp.spoken_text:
+                from app.live import speech
+
+                speech.speak(turn_resp.spoken_text)
+            return turn_resp
         active_window = (
             ActiveWindow(
                 app=turn_request.active_app,
@@ -1284,6 +1316,57 @@ class SessionService:
         self.add_event(session_id, turn_evt)
         return turn_resp
 
+    def _store_turn(self, session_id, turn_id, user_turn, turn_resp, cid, ts) -> None:
+        """Live mode: keep the turn, the history and emit assistant.turn."""
+        self._turns.setdefault(session_id, {})[turn_id] = turn_resp
+        while len(self._turns[session_id]) > 20:
+            del self._turns[session_id][next(iter(self._turns[session_id]))]
+        conv = self._conversation_turns.setdefault(session_id, [])
+        conv.append(user_turn)
+        reply = turn_resp.answer or turn_resp.clarify or turn_resp.spoken_text or ""
+        if reply:
+            conv.append(
+                Turn(
+                    turn_id=f"{turn_id}-reply",
+                    role="assistant",
+                    text=reply[:4000],
+                    at=ts,
+                )
+            )
+        self._conversation_turns[session_id] = conv[-20:]
+        self.add_event(
+            session_id,
+            AssistantTurnEvent(
+                event_id=f"event-turn-{uuid.uuid4().hex[:8]}",
+                event_type="assistant.turn",
+                schema_version="1.0",
+                session_id=session_id,
+                correlation_id=cid,
+                timestamp=ts,
+                producer="assistant",
+                payload=turn_resp,
+            ),
+        )
+
+    def live_capture_state(self, session_id: str, state: str) -> None:
+        """Voice loop -> capture status + audio.capture event."""
+        current = self.get_capture_status(session_id)
+        updated = current.model_copy(update={"state": state, "source": "mic"})
+        self._capture_statuses[session_id] = updated
+        self.add_event(
+            session_id,
+            AudioCaptureEvent(
+                event_id=f"event-capture-{uuid.uuid4().hex[:8]}",
+                event_type="audio.capture",
+                schema_version="1.0",
+                session_id=session_id,
+                correlation_id=f"corr-{uuid.uuid4().hex[:16]}",
+                timestamp=datetime.now(timezone.utc),
+                producer="audio",
+                payload=updated,
+            ),
+        )
+
     def get_turn(self, session_id: str, turn_id: str) -> TurnResponse:
         """Retrieve a specific turn response."""
         sess = self.get_session(session_id, check_expiry=True)
@@ -1301,6 +1384,12 @@ class SessionService:
         if not sess:
             raise SessionNotFoundError(session_id)
         turn = self.get_turn(session_id, turn_id)
+        from app import live
+
+        if live.enabled() and turn.spoken_text:
+            from app.live import speech
+
+            return speech.synthesize(turn.spoken_text)
         if not settings.tts_enabled:
             raise TTSUnavailableError("Text-to-speech is disabled.")
         if not turn.spoken_text or not turn.spoken_text.strip():

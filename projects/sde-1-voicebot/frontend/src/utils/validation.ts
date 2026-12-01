@@ -969,6 +969,7 @@ export function validateTurnResponse(val: unknown, expectedSessionId?: string): 
     workflow,
     error_code: errorCode,
     spoken_text: spokenText,
+    user_text: optionalString(val.user_text, 'user_text', 'TurnResponse', 2000),
   };
 }
 

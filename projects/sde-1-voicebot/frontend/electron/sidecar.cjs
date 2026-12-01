@@ -65,11 +65,16 @@ function startBackendSidecar(options) {
   };
 
   const isWindows = process.platform === 'win32';
-  const child = spawnFn('uv', ['run', 'python', '-m', 'app'], {
-    cwd: backendDir,
-    env,
-    shell: isWindows,
-  });
+  // JARVIS_BACKEND_PYTHON (set by jarvis.ps1) runs the backend venv's python directly,
+  // for machines without uv; otherwise `uv run` as before.
+  const venvPython = process.env.JARVIS_BACKEND_PYTHON;
+  const child = venvPython
+    ? spawnFn(venvPython, ['-m', 'app'], { cwd: backendDir, env, shell: false })
+    : spawnFn('uv', ['run', 'python', '-m', 'app'], {
+      cwd: backendDir,
+      env,
+      shell: isWindows,
+    });
 
   let readyState = false;
   let failed = false;

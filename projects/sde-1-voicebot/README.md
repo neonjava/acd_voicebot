@@ -85,6 +85,10 @@ PRs targeting `team/sde-1-voicebot` run backend lint, formatting and pytest. Onc
 
 For Codex review on every PR, connect this repository to Codex and enable **Automatic review** in [Codex code review settings](https://chatgpt.com/settings/code-review). The repository owner must configure that account setting. Until then, a contributor can comment `@codex review` on a PR and confirm Codex reacts and posts its review. CI checks remain required even when Codex reviews a PR.
 
+## Live mode (the real Jarvis)
+
+The real models, microphone, voice, screen and browser run only with `JARVIS_LIVE=1`; the launchers `jarvis.ps1` (Windows) and `jarvis.sh` (Linux) set it. Setup, safety rules, settings and known limits: `docs/live.md`.
+
 ## Audio troubleshooting and the browser extension
 
 - Microphone problems (no device, permission denied, quiet input, Wayland/PipeWire, Windows privacy settings): see "Device troubleshooting" in `docs/w1.md`.

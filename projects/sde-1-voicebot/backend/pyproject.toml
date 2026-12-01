@@ -57,6 +57,11 @@ target-version = "py312"
 select = ["E", "F", "I", "W"]
 ignore = []
 
+[tool.ruff.lint.per-file-ignores]
+# The live layer's model prompts, few-shot examples and regexes stay one per line,
+# so they read exactly as the model sees them.
+"app/live/*" = ["E501"]
+
 [tool.uv]
 # openwakeword lists tflite-runtime on Linux, which has no Python 3.12 wheels.
 # We run its ONNX models through onnxruntime instead, so tflite-runtime is never installed.

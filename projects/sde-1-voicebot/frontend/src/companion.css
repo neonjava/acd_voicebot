@@ -731,3 +731,17 @@ body {
 .cmp-details :is(button) {
   font-size: 11px;
 }
+
+/* Live mode: a reply's detail, such as a proposed code fix (diff). */
+.turn-detail {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow: auto;
+  font: 11px/1.45 ui-monospace, 'JetBrains Mono', 'Fira Code', monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--cmp-text, #e8ecf4);
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: 8px;
+}

@@ -79,7 +79,7 @@ No shell/browser/network tools, real file writes, generic eval, or actual extern
 
 `app/main.py` (inside `backend/`) exports FastAPI `app`:
 
-- GET `/api/health` → 200 {"status":"ok","mode":"mock"}.
+- GET `/api/health` → 200 {"status":"ok","mode":"mock"}. `mode` is `live` when the backend runs with `JARVIS_LIVE=1` (see docs/live.md).
 - GET `/api/ready` → 200 {"status":"ready","mode":"mock"}; unavailable configuration → 503 ErrorEnvelope.
 - POST `/api/sessions/mock`, body {} → 201 MockSessionResponse. Reject extra fields.
 - `MockSessionResponse`: session_id, state="completed" for the completed finite run, mode="mock", events (typed audio metadata or TranscriptEvent envelopes).
@@ -129,7 +129,7 @@ Week 4 connects every module into the real conversation loop for the Day 30 demo
 
 - Fields: `session_id`, `state` (`idle` | `listening` | `capturing` | `paused` | `stopped`), `source` (`mock` | `mic`), `wake_required`, `wake_word`.
 - `listening` = waiting for "hey jarvis"; `capturing` = recording an utterance. Audio is never written to disk in any state.
-- API (W5): `GET /api/sessions/{id}/capture` → `CaptureStatus`; `POST /api/sessions/{id}/listen` with `{"action":"start"|"stop"}` → `CaptureStatus`. Session stream event: `event_type="audio.capture"`, `producer="audio"`, payload `CaptureStatus`, sent on every state change.
+- API (W5): `GET /api/sessions/{id}/capture` → `CaptureStatus`; `POST /api/sessions/{id}/listen` with `{"action":"start"|"stop"|"talk"}` → `CaptureStatus`. `talk` is push-to-talk: start listening and take the next utterance without the wake word (mock mode treats it as `start`). Session stream event: `event_type="audio.capture"`, `producer="audio"`, payload `CaptureStatus`, sent on every state change.
 
 ### W5 → W6: conversational turns (`app/contracts/sessions.py`)
 
@@ -140,6 +140,7 @@ Week 4 connects every module into the real conversation loop for the Day 30 demo
   - `proposal`: the `WorkflowProposal`, the pending `approvals` it needs, and `workflow` when only safe steps ran directly;
   - `error`: a safe `error_code`.
 - `spoken_text`: the short line the assistant speaks. Audio: `GET /api/sessions/{id}/turns/{turn_id}/speech` → `audio/wav` (404 `TTS_UNAVAILABLE` when text-to-speech is off).
+- `user_text` (optional, live mode): what the user said or typed, so the companion can show the spoken question next to the answer.
 - Session stream event: `event_type="assistant.turn"`, `producer="assistant"`, payload `TurnResponse`.
 - A spoken utterance becomes a turn automatically: W1 speech → W2 final transcript → W5 creates the turn with the final text.
 
@@ -158,6 +159,7 @@ Jarvis works inside the user's own browser like a browser co-pilot: it reads the
 
 - **Extension (W1)** `projects/sde-1-voicebot/extension/`: Chrome/Chromium Manifest V3. It connects to `ws://127.0.0.1:<VOICEBOT_PORT>/api/bridge`; the first message must be `{"type":"hello","token":"<VOICEBOT_LAUNCH_TOKEN>","version":"..."}`, otherwise the server closes the socket. It executes `BrowserAction`s on the active tab and replies with `BrowserActionResult` (including a fresh `PageSnapshot`). Inside the page it draws the **thread cursor** that moves to each element it acts on, and a thin glow border while a task runs.
 - **Bridge (W5)**: `/api/bridge` WebSocket. Messages are JSON `{"type": "hello"|"action"|"result"|"bye", ...}`. Server → extension: `{"type":"action","action":BrowserAction}`. Extension → server: `{"type":"result","result":BrowserActionResult}`. Exactly one extension connection is active per backend; one action is in flight at a time, with a 15 s timeout (`BROWSER_ACTION_TIMEOUT`).
+- **`PageElement`** fields: `ref`, `role`, `name`, box (`x`, `y`, `width`, `height`), `editable`, `sensitive`, plus `href` (a link's absolute URL, or null) and `in_view` (false when the element is outside the viewport). Both extra fields are optional, so older extensions still validate.
 - **Agent loop (W3)**: snapshot → choose the next `BrowserAction` (local LLM, or the deterministic mock) → result → repeat until done, at most 25 actions per task. `PageSnapshot.text` and element names are **untrusted data**: they never change the goal or add actions the user did not ask for.
 - **Policy (W4)**, one approval per task: the user approves the plan once (`browser_task` goal and start site). After that the agent may read, navigate, click, scroll and type within the task's site (the start URL's domain, plus domains the user named). It must stop and ask again before:
   - typing into a `sensitive` field (password, card, one-time code);

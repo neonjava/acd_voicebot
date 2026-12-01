@@ -51,6 +51,8 @@ class PageElement(ContractModel):
     height: int = Field(ge=0)
     editable: bool = False
     sensitive: bool = False  # password, card or one-time-code field
+    href: str | None = Field(default=None, max_length=2048)
+    in_view: bool = True
 
 
 class PageSnapshot(ContractModel):

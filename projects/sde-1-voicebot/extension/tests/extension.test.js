@@ -28,6 +28,20 @@ describe('snapshot', () => {
     expect(Number.isNaN(Date.parse(snap.captured_at))).toBe(false);
   });
 
+  it('gives links their absolute https URL and says which elements are in view', () => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<a id="below" href="https://example.com/watch?v=9" data-box="40,2000,100,20">Below</a>' +
+        '<a id="js" href="javascript:void(0)" data-box="40,300,100,20">Script</a>',
+    );
+    const snap = ext.snapshot.buildSnapshot(document, window, 1);
+    const by = Object.fromEntries(snap.elements.map((e) => [e.name, e]));
+    expect(by['Lofi study mix']).toMatchObject({ href: 'https://example.com/watch?v=1', in_view: true });
+    expect(by.Below).toMatchObject({ href: 'https://example.com/watch?v=9', in_view: false });
+    expect(by.Script.href).toBeNull(); // only real web links, never javascript:
+    expect(by.Search.href).toBeNull(); // not a link
+  });
+
   it('skips hidden and aria-hidden elements', () => {
     const snap = ext.snapshot.buildSnapshot(document, window, 1);
     expect(snap.elements.map((e) => e.name)).not.toContain('Hidden');
