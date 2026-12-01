@@ -9,6 +9,16 @@ Week 3 adds two real tools for the co-pilot (docs/product.md, scenarios S2/S3):
 - ``system_stats`` (safe, read-only): RAM and CPU usage and the top processes.
 - ``open_url`` (safe only for allow-listed sites): opens a page in the browser.
 
+Week 4 adds the two consequential tools of the browser co-pilot (contracts.md,
+"W3 / W4: tools for the demo scenarios"):
+
+- ``browser_task`` (one approval per task): hands the approved goal and start
+  site to the browser agent; every action inside it is checked by
+  ``BrowserTaskPolicy`` (``app.agent.browser_policy``). Without a connected
+  extension it fails with the safe error ``BROWSER_NOT_CONNECTED``.
+- ``close_app`` (always asks first): closes a running app by name, never a
+  protected system process (``app.agent.close_app``).
+
 Mock mode is the default: ``invoke_tool`` uses ``MOCK_RUNTIME``, which returns
 fixture stats and only records URLs. Real stats and a real browser need a
 ``ToolRuntime`` built with ``ToolRuntime.real()`` (see ``runtime_from_env``).
@@ -18,9 +28,17 @@ import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import Protocol
 from urllib.parse import urlsplit
 
-from app.agent.errors import WorkflowPolicyError
+from app.agent.browser_policy import MAX_GOAL_CHARS, https_host
+from app.agent.close_app import (
+    ProcessCloser,
+    PsutilProcessCloser,
+    RecordingProcessCloser,
+    validate_app_name,
+)
+from app.agent.errors import SafeToolError, WorkflowPolicyError
 from app.agent.system_tools import (
     MockSystemStatsProvider,
     PsutilSystemStatsProvider,
@@ -113,6 +131,31 @@ def _validate_url(arguments: Mapping[str, str], allowed_hosts: frozenset[str]) -
         )
 
 
+def _validate_browser_task(
+    arguments: Mapping[str, str], _hosts: frozenset[str]
+) -> None:
+    if not isinstance(arguments, Mapping) or set(arguments) != {"goal", "start_url"}:
+        raise _invalid("browser_task requires exactly goal and start_url")
+    goal, start_url = arguments["goal"], arguments["start_url"]
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= MAX_GOAL_CHARS:
+        raise _invalid(f"goal must be 1-{MAX_GOAL_CHARS} characters")
+    if not isinstance(start_url, str) or len(start_url) > MAX_URL_LENGTH:
+        raise _invalid("start_url must be a string of at most 2048 characters")
+    if https_host(start_url) is None:
+        raise WorkflowPolicyError(
+            "WORKFLOW_URL_NOT_ALLOWED", "start_url must be a plain https link"
+        )
+
+
+def _validate_close_app(arguments: Mapping[str, str], _hosts: frozenset[str]) -> None:
+    if not isinstance(arguments, Mapping) or set(arguments) != {"app"}:
+        raise _invalid("close_app requires exactly one app argument")
+    try:
+        validate_app_name(arguments["app"])
+    except ValueError as exc:
+        raise _invalid(str(exc)) from exc
+
+
 @dataclass(frozen=True)
 class ToolPolicy:
     spec: ToolSpec
@@ -161,6 +204,26 @@ TOOL_POLICIES: dict[str, ToolPolicy] = {
         # Opening twice opens two tabs, so it is never retried.
         idempotent=False,
     ),
+    "browser_task": ToolPolicy(
+        spec=ToolSpec(
+            name="browser_task",
+            description="Do a task in the user's browser (one approval per task)",
+            consequential=True,
+        ),
+        scope="browser:act",
+        validate=_validate_browser_task,
+        idempotent=False,
+    ),
+    "close_app": ToolPolicy(
+        spec=ToolSpec(
+            name="close_app",
+            description="Close a running app by name (always asks first)",
+            consequential=True,
+        ),
+        scope="apps:close",
+        validate=_validate_close_app,
+        idempotent=False,
+    ),
 }
 
 TOOL_SPECS: dict[str, ToolSpec] = {
@@ -199,24 +262,45 @@ def check_scope(tool_name: str, granted_scopes: frozenset[str]) -> None:
         )
 
 
+class BrowserTaskRunner(Protocol):
+    """Runs one approved browser task (the W3 agent loop over the W5 bridge).
+
+    It must check every action with a ``BrowserTaskPolicy`` built from the same
+    goal and start URL, and raise ``SafeToolError`` for refusals.
+    """
+
+    def run(self, goal: str, start_url: str) -> str: ...
+
+
 @dataclass(frozen=True)
 class ToolRuntime:
-    """Where the real tools get their data and side effects from."""
+    """Where the real tools get their data and side effects from.
+
+    ``browser`` is ``None`` until an extension is connected; ``browser_task``
+    then fails with ``BROWSER_NOT_CONNECTED``.
+    """
 
     stats: SystemStatsProvider = field(default_factory=MockSystemStatsProvider)
     opener: UrlOpener = field(default_factory=RecordingUrlOpener)
     allowed_hosts: frozenset[str] = DEFAULT_ALLOWED_HOSTS
     mode: str = "mock"
+    closer: ProcessCloser = field(default_factory=RecordingProcessCloser)
+    browser: BrowserTaskRunner | None = None
 
     @classmethod
     def real(
-        cls, *, allowed_hosts: frozenset[str] = DEFAULT_ALLOWED_HOSTS
+        cls,
+        *,
+        allowed_hosts: frozenset[str] = DEFAULT_ALLOWED_HOSTS,
+        browser: BrowserTaskRunner | None = None,
     ) -> "ToolRuntime":
         return cls(
             stats=PsutilSystemStatsProvider(),
             opener=WebbrowserUrlOpener(),
             allowed_hosts=allowed_hosts,
             mode="real",
+            closer=PsutilProcessCloser(),
+            browser=browser,
         )
 
     def invoke(self, tool_name: str, arguments: Mapping[str, str]) -> str:
@@ -231,6 +315,15 @@ class ToolRuntime:
         if tool_name == "open_url":
             self.opener.open(arguments["url"])
             return f"Opened {urlsplit(arguments['url']).hostname}"
+        if tool_name == "browser_task":
+            if self.browser is None:
+                raise SafeToolError(
+                    "BROWSER_NOT_CONNECTED",
+                    "The Jarvis browser extension is not connected.",
+                )
+            return self.browser.run(arguments["goal"], arguments["start_url"])
+        if tool_name == "close_app":
+            return self.closer.close(arguments["app"])
         raise WorkflowPolicyError("WORKFLOW_UNKNOWN_TOOL", "unknown workflow tool")
 
 
