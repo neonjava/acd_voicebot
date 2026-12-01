@@ -22,7 +22,9 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from app.contracts.reasoning import ContextItem, SourceReference
+from app.reasoning.metrics import LatencyTracker
 from app.reasoning.observations import Observation
+from app.reasoning.redaction import redact_sensitive_text
 
 Role = Literal["user", "assistant"]
 ACTIVE_WINDOW_ID = "active-window"
@@ -68,13 +70,14 @@ class ContextBundle:
     dropped_active_window: bool = False
 
     def to_context_items(self) -> list[ContextItem]:
-        """Each piece as a cite-able, untrusted context item."""
+        """Each piece as a cite-able, untrusted, redacted context item."""
         items: list[ContextItem] = []
         for turn in self.turns:
+            safe_text = redact_sensitive_text(turn.text)
             items.append(
                 ContextItem(
                     item_id=turn.turn_id,
-                    text=f"{turn.role}: {turn.text}",
+                    text=f"{turn.role}: {safe_text}",
                     source=SourceReference(
                         source_id=turn.turn_id,
                         kind="transcript",
@@ -84,7 +87,8 @@ class ContextBundle:
             )
         if self.active_window is not None:
             window = self.active_window
-            title = f" - {window.title}" if window.title.strip() else ""
+            safe_title = redact_sensitive_text(window.title)
+            title = f" - {safe_title}" if safe_title.strip() else ""
             items.append(
                 ContextItem(
                     item_id=ACTIVE_WINDOW_ID,
@@ -96,7 +100,13 @@ class ContextBundle:
                     ),
                 )
             )
-        items.extend(observation.item for observation in self.observations)
+        for observation in self.observations:
+            item = observation.item
+            safe_item_text = redact_sensitive_text(item.text)
+            if safe_item_text == item.text:
+                items.append(item)
+            else:
+                items.append(item.model_copy(update={"text": safe_item_text}))
         return items
 
     def size_chars(self) -> int:
@@ -135,6 +145,7 @@ def build_bundle(
     max_turns: int = 6,
     max_observations: int = 10,
     max_chars: int = 4000,
+    metrics: LatencyTracker | None = None,
 ) -> ContextBundle:
     """Keep the newest turns and observations that fit ``max_chars``.
 
@@ -149,37 +160,43 @@ def build_bundle(
         if type(value) is not int or value <= 0:
             raise ValueError(f"{name} must be a positive integer")
 
-    kept_turns = list(turns)[-max_turns:]
-    dropped = [t.turn_id for t in list(turns)[: len(turns) - len(kept_turns)]]
-    kept_obs = list(observations)[-max_observations:]
-    dropped_obs = len(observations) - len(kept_obs)
-    window = active_window
+    def _build() -> ContextBundle:
+        kept_turns = list(turns)[-max_turns:]
+        dropped = [t.turn_id for t in list(turns)[: len(turns) - len(kept_turns)]]
+        kept_obs = list(observations)[-max_observations:]
+        dropped_obs = len(observations) - len(kept_obs)
+        window = active_window
 
-    def bundle() -> ContextBundle:
-        return ContextBundle(
-            turns=tuple(kept_turns),
-            active_window=window,
-            observations=tuple(kept_obs),
-            dropped_turns=tuple(dropped),
-            dropped_observations=dropped_obs,
-            dropped_active_window=active_window is not None and window is None,
-        )
+        def bundle() -> ContextBundle:
+            return ContextBundle(
+                turns=tuple(kept_turns),
+                active_window=window,
+                observations=tuple(kept_obs),
+                dropped_turns=tuple(dropped),
+                dropped_observations=dropped_obs,
+                dropped_active_window=active_window is not None and window is None,
+            )
 
-    current = bundle()
-    while current.size_chars() > max_chars:
-        if kept_obs:
-            kept_obs.pop(0)
-            dropped_obs += 1
-        elif len(kept_turns) > 1:
-            dropped.append(kept_turns.pop(0).turn_id)
-        elif window is not None:
-            # Window titles are set by other programs (a web page sets its own
-            # title), so the title is untrusted text of any length.
-            window = None
-        else:
-            break
         current = bundle()
-    return current
+        while current.size_chars() > max_chars:
+            if kept_obs:
+                kept_obs.pop(0)
+                dropped_obs += 1
+            elif len(kept_turns) > 1:
+                dropped.append(kept_turns.pop(0).turn_id)
+            elif window is not None:
+                # Window titles are set by other programs (a web page sets its own
+                # title), so the title is untrusted text of any length.
+                window = None
+            else:
+                break
+            current = bundle()
+        return current
+
+    if metrics is not None:
+        with metrics.measure("bundle"):
+            return _build()
+    return _build()
 
 
 def resolve_referent(bundle: ContextBundle) -> tuple[str, str] | None:

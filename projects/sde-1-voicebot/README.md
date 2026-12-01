@@ -1,6 +1,6 @@
 # SDE 1 — one project, six assignments
 
-**What we are building:** a local desktop voice co-pilot in a top-centre notch, woken by "Hey Jarvis". Read [docs/product.md](docs/product.md) first; every weekly issue builds toward it. Each person owns one weekly issue and works on their own branch. Hemanth assigns and reviews the work.
+**What we are building:** Jarvis, a local desktop voice co-pilot: a glowing knot in the bottom-right corner whose thread shows where it acts, woken by "Hey Jarvis". Read [docs/product.md](docs/product.md) first; every weekly issue builds toward it. Each person owns one weekly issue and works on their own branch. Hemanth assigns and reviews the work.
 
 ## Folder structure
 
@@ -84,3 +84,13 @@ Work only in this private repository. Do not access the original provider reposi
 PRs targeting `team/sde-1-voicebot` run backend lint, formatting and pytest. Once W6 adds `frontend/package.json`, CI also runs frontend tests and build; `npm ci` requires a committed lockfile. Backend checks require W5's `pyproject.toml`, `uv.lock`, and shared contracts, so W1-only PRs will show a dependency failure until W5's setup merges.
 
 For Codex review on every PR, connect this repository to Codex and enable **Automatic review** in [Codex code review settings](https://chatgpt.com/settings/code-review). The repository owner must configure that account setting. Until then, a contributor can comment `@codex review` on a PR and confirm Codex reacts and posts its review. CI checks remain required even when Codex reviews a PR.
+
+## Live mode (the real Jarvis)
+
+The real models, microphone, voice, screen and browser run only with `JARVIS_LIVE=1`; the launchers `jarvis.ps1` (Windows) and `jarvis.sh` (Linux) set it. Setup, safety rules, settings and known limits: `docs/live.md`.
+
+## Audio troubleshooting and the browser extension
+
+- Microphone problems (no device, permission denied, quiet input, Wayland/PipeWire, Windows privacy settings): see "Device troubleshooting" in `docs/w1.md`.
+- Browser extension (Chrome/Chromium, Manifest V3): `extension/`. How to install it, what it may do and its tests are in "Browser extension" in `docs/w1.md`.
+

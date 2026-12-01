@@ -1,5 +1,6 @@
 """Speech-event pipeline: wake gate, VAD spans, late-chunk guard, W2 handoff."""
 
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -11,6 +12,8 @@ from app.audio.wake import WakeDetection, WakeWordDetector
 from app.contracts.audio import AudioChunk, SpeechEvent
 from app.contracts.common import EventEnvelope
 from app.contracts.transcription import TranscriptEvent
+
+MAX_EVENT_HISTORY = 256
 
 
 class TranscriptionSink(Protocol):
@@ -138,8 +141,10 @@ class SpeechPipeline:
         self.cancelled = False
         self.late_chunks = 0
         self.silence_timeouts = 0
-        self.events: list[SpeechEvent] = []
-        self.transcript_events: list[TranscriptEvent] = []
+        # Recent history for demos and debugging. Bounded, so a session that
+        # runs for hours keeps constant memory.
+        self.events: deque[SpeechEvent] = deque(maxlen=MAX_EVENT_HISTORY)
+        self.transcript_events: deque[TranscriptEvent] = deque(maxlen=MAX_EVENT_HISTORY)
 
     @property
     def listening(self) -> bool:

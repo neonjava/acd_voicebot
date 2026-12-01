@@ -9,6 +9,7 @@ that has not been used yet.
 """
 
 import hashlib
+import logging
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -16,7 +17,12 @@ from typing import Literal
 
 from app.contracts.reasoning import ContextItem, ScreenContext
 from app.reasoning.capture import CaptureAdapter
+from app.reasoning.redaction import ReasoningRedactingFilter, redact_context_items
 from app.reasoning.vision import VisionAdapter
+
+logger = logging.getLogger("voicebot.reasoning.observations")
+if not any(isinstance(f, ReasoningRedactingFilter) for f in logger.filters):
+    logger.addFilter(ReasoningRedactingFilter())
 
 FrameStatus = Literal["accepted", "stale", "duplicate", "no_consent", "empty"]
 
@@ -108,7 +114,7 @@ class ObservationStore:
         if not context.items:
             return FrameDecision("empty", frame_id)
         self._last_hash = content_hash
-        for item in context.items:
+        for item in redact_context_items(context.items):
             self._pending.append(Observation(item, frame_id, context.captured_at))
         while len(self._pending) > self._max_observations:
             self._pending.popleft()

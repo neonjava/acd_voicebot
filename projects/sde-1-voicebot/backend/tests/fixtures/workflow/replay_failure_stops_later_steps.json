@@ -1,0 +1,139 @@
+{
+  "description": "failure stops later steps",
+  "plan": {
+    "plan_id": "plan-r",
+    "session_id": "session-r",
+    "steps": [
+      {
+        "step_id": "stats",
+        "tool_name": "system_stats",
+        "arguments": {},
+        "requires_approval": true,
+        "depends_on": []
+      },
+      {
+        "step_id": "close",
+        "tool_name": "close_app",
+        "arguments": {
+          "app": "spotify"
+        },
+        "requires_approval": true,
+        "depends_on": [
+          "stats"
+        ]
+      },
+      {
+        "step_id": "note",
+        "tool_name": "mock_save_note",
+        "arguments": {
+          "text": "closed spotify"
+        },
+        "requires_approval": true,
+        "depends_on": [
+          "close"
+        ]
+      }
+    ]
+  },
+  "approvals": [
+    {
+      "approval_id": "ap-stats",
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "step_id": "stats",
+      "status": "approved"
+    },
+    {
+      "approval_id": "ap-close",
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "step_id": "close",
+      "status": "approved"
+    },
+    {
+      "approval_id": "ap-note",
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "step_id": "note",
+      "status": "approved"
+    }
+  ],
+  "tool_script": {
+    "system_stats": "RAM 40% used",
+    "close_app": "fail"
+  },
+  "expected": {
+    "tool_calls": [
+      "system_stats",
+      "close_app"
+    ],
+    "result": {
+      "plan_id": "plan-r",
+      "session_id": "session-r",
+      "state": "failed",
+      "outputs": {
+        "stats": "RAM 40% used"
+      },
+      "error": {
+        "code": "WORKFLOW_TOOL_FAILED",
+        "message_safe_for_user": "The workflow step failed.",
+        "retryable": false,
+        "correlation_id": "workflow-mock",
+        "details_redacted": {
+          "step_id": "close"
+        }
+      },
+      "audit_events": [
+        {
+          "sequence": 0,
+          "kind": "approval_granted",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "stats",
+          "approval_id": "ap-stats",
+          "details_redacted": {}
+        },
+        {
+          "sequence": 1,
+          "kind": "approval_granted",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "close",
+          "approval_id": "ap-close",
+          "details_redacted": {}
+        },
+        {
+          "sequence": 2,
+          "kind": "approval_granted",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "note",
+          "approval_id": "ap-note",
+          "details_redacted": {}
+        },
+        {
+          "sequence": 3,
+          "kind": "step_succeeded",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "stats",
+          "approval_id": null,
+          "details_redacted": {
+            "attempt": "1"
+          }
+        },
+        {
+          "sequence": 4,
+          "kind": "step_failed",
+          "plan_id": "plan-r",
+          "session_id": "session-r",
+          "step_id": "close",
+          "approval_id": null,
+          "details_redacted": {
+            "attempt": "1"
+          }
+        }
+      ]
+    }
+  }
+}
