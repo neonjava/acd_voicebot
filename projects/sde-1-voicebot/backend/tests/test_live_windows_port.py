@@ -734,3 +734,56 @@ def test_agent_asks_before_a_consequential_click(monkeypatch):
     step = {"action": "click", "target": "the Star button", "point_2d": [860, 240]}
     desk, (say, ask, _steps) = _run_one_step(monkeypatch, step)
     assert desk.ops == [] and ask == "Should I click the Star button?"
+
+
+def _brain_for_youtube(monkeypatch, ext: bool):
+    b = brain.Brain.__new__(brain.Brain)
+    b.last_app, b._sid, b._tid, b._tab = {}, "s", "t", None
+    calls = []
+    monkeypatch.setattr(b, "_use_ext", lambda: ext, raising=False)
+    monkeypatch.setattr(
+        b,
+        "_browser_task",
+        lambda goal, start: calls.append(("agent", goal, start)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        b,
+        "_search_on_screen",
+        lambda q, site: calls.append(("search", q, site)) or b._say("searched"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        b,
+        "_computer",
+        lambda goal, **kw: calls.append(("screen", goal, kw)),
+        raising=False,
+    )
+    return b, calls
+
+
+def test_youtube_on_a_connected_tab_uses_the_generic_browser_agent(monkeypatch):
+    b, calls = _brain_for_youtube(monkeypatch, ext=True)
+    b._youtube("play arijit singh", query="arijit singh", nth=3, current=False)
+    kind, goal, start = calls[0]
+    assert kind == "agent" and "arijit singh" in goal and "third" in goal
+    assert start == brain.site_url("youtube")
+
+
+def test_youtube_without_a_tab_searches_then_one_click_on_screen(monkeypatch):
+    b, calls = _brain_for_youtube(monkeypatch, ext=False)
+    b._youtube("play lofi", query="lofi", nth=2, current=False)
+    assert calls[0] == ("search", "lofi", "youtube")
+    assert (
+        calls[1][0] == "screen"
+        and "second" in calls[1][1]
+        and calls[1][2] == {"one_click": True}
+    )
+
+
+def test_live_code_has_no_page_specific_selectors():
+    live = Path(brain.__file__).parent
+    for f in live.glob("*.py"):
+        text = f.read_text(encoding="utf-8")
+        for marker in ("ytd-", "youtube.com/watch", "#video-title"):
+            assert marker not in text, f"{f.name} hardcodes {marker!r}"

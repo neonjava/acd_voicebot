@@ -809,117 +809,27 @@ JSON:"""
     def _youtube(
         self, text: str, *, query: str | None, nth: int, current: bool
     ) -> TurnResponse:
+        """Play the nth video, the generic way: no YouTube page selectors. The model reads the
+        page (the extension's snapshot, or the screen) and picks the video like any other link."""
         word = next(
             (k for k, v in ORDINALS.items() if v == nth and k.isalpha()), f"#{nth}"
         )
+        which = f"the {word} video (count only real videos: skip ads, Shorts and Mixes)"
+        if query and not current:
+            goal = f'search YouTube for "{query}" and play {which} in the results'
+        else:
+            goal = f"play {which} on this page"
         if self._use_ext():
-            return self._youtube_ext(query, nth, current, word)
-        if query is None and self.browser.has_page():
-            try:
-                cur = self.browser.current_url()
-            except Exception:
-                cur = ""
-            if "youtube.com" in cur and "/watch" not in cur:
-                self._step("read_page")
-                try:
-                    title = self.browser.youtube_play_current(nth)
-                except Exception:
-                    return self._error(
-                        "BROWSER_ACTION_FAILED",
-                        f"I couldn't find a {word} video on this page.",
-                    )
-                self._step("click", ref=f"video{nth}")
-                return self._say(
-                    f"Playing the {word} video: {title}",
-                    spoken=f"Playing {title[:120]}.",
-                )
-        url = (
-            f"https://www.youtube.com/results?search_query={quote_plus(query)}"
-            if query
-            else "https://www.youtube.com/"
-        )
-        self._step("navigate", url=url)
-        try:
-            title = self.browser.youtube_play(query, nth)
-        except Exception:
-            if query is None:  # signed-out home feed can be empty
-                try:
-                    query = "trending today"
-                    title = self.browser.youtube_play(query, nth)
-                except Exception as exc:
-                    self._step(
-                        "click",
-                        ref=f"video{nth}",
-                        ok=False,
-                        error="BROWSER_ACTION_FAILED",
-                    )
-                    return self._error(
-                        "BROWSER_ACTION_FAILED", f"I couldn't play it: {exc}"
-                    )
-            else:
-                self._step(
-                    "click", ref=f"video{nth}", ok=False, error="BROWSER_ACTION_FAILED"
-                )
-                return self._error(
-                    "BROWSER_ACTION_FAILED", "YouTube didn't load the videos in time."
-                )
-        self._step("read_page")
-        self._step("click", ref=f"video{nth}")
-        self.last_app[self._sid] = "chrome"
-        note = (
-            " (your YouTube home is empty when signed out, so I used today's trending)"
-            if query == "trending today"
-            else ""
-        )
-        return self._say(
-            f"Playing the {word} video{note}: {title}", spoken=f"Playing {title[:120]}."
-        )
-
-    def _youtube_ext(
-        self, query: str | None, nth: int, current: bool, word: str
-    ) -> TurnResponse:
-        snap = self._tab["snap"] if self._tab else None
-        on_yt = bool(snap and "youtube.com" in snap.url)
-        if query is None and on_yt and "/watch" not in snap.url:
-            current = True  # "play the 2nd one" while looking at results
-        if not (current and on_yt) or query:
-            url = (
-                f"https://www.youtube.com/results?search_query={quote_plus(query)}"
-                if query
-                else "https://www.youtube.com/"
-            )
-            self._step("navigate", url=url)
-            res = extbrowser.perform(self._sid, "navigate", url=url)
-            snap = res.snapshot
-        videos: list = []
-        for _ in range(6):
-            self._step("read_page")
-            videos = extbrowser.watch_links(snap) if snap else []
-            if len(videos) >= nth:
-                break
-            res = extbrowser.perform(self._sid, "scroll", scroll_y=1200)
-            snap = res.snapshot
-        if len(videos) < nth:
-            self._step(
-                "click", ref=f"video{nth}", ok=False, error="BROWSER_ACTION_FAILED"
-            )
-            return self._error(
-                "BROWSER_ACTION_FAILED",
-                f"I only see {len(videos)} videos on that page.",
-            )
-        url, title = videos[nth - 1]
-        self._step("click", ref=f"video{nth}")
-        res = extbrowser.perform(self._sid, "navigate", url=url)
-        real = (
-            (res.snapshot.title if res.snapshot else "")
-            .removesuffix(" - YouTube")
-            .strip()
-        )
-        title = real or title or f"video {nth}"
-        self.last_app[self._sid] = "browser"
-        return self._say(
-            f"Playing the {word} video: {title}", spoken=f"Playing {title[:120]}."
-        )
+            start = site_url("youtube") if query and not current else None
+            return self._browser_task(goal, start)
+        if (
+            query and not current
+        ):  # no extension: the screen agent on the user's own browser
+            searched = self._search_on_screen(query, "youtube")
+            if searched.kind != "answer":
+                return searched
+            goal = f"play {which} in the results"
+        return self._computer(goal, one_click=True)
 
     def _search(self, query: str, site: str) -> TurnResponse:
         url = (

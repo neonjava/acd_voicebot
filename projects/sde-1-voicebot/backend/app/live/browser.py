@@ -14,7 +14,6 @@ import shutil
 import threading
 from concurrent.futures import Future
 from typing import Any, Callable
-from urllib.parse import quote_plus
 
 from app.live import data_dir
 
@@ -96,30 +95,6 @@ def _browser_binary() -> str | None:
 
 
 # Real videos in page order: no Shorts, Mixes/playlists or ads. -> [[id, title], ...]
-_YT_VIDEOS_JS = r"""
-() => {
-  const root = document.querySelector('ytd-search #contents, ytd-two-column-search-results-renderer, ytd-rich-grid-renderer, #primary') || document;
-  const seen = new Map();
-  for (const a of root.querySelectorAll('a[href*="/watch?v="]')) {
-    const href = a.getAttribute('href') || '';
-    if (a.closest('ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-video-renderer, [is-ad], ytd-radio-renderer, ytd-playlist-renderer, ytd-reel-shelf-renderer, #secondary, ytd-guide-renderer')) continue;
-    const card = a.closest('yt-lockup-view-model, ytd-video-renderer, ytd-rich-item-renderer');
-    const cardText = card ? (card.innerText || '').slice(0, 200) : '';
-    if (/^\s*Mix\b|\bMix\s*•|•\s*Playlist|\bView full playlist\b/i.test(cardText)) continue;
-    const r = a.getBoundingClientRect();
-    if (r.width < 20 || r.height < 10) continue;
-    const id = (href.match(/[?&]v=([\w-]{6,})/) || [])[1];
-    if (!id) continue;
-    const text = (a.getAttribute('title') || a.getAttribute('aria-label') || a.innerText || '').trim().split('\n')[0];
-    const good = text && !/^\d+(:\d+)+$/.test(text) && !/now playing/i.test(text);
-    if (!seen.has(id)) seen.set(id, good ? text : '');
-    else if (good && !seen.get(id)) seen.set(id, text);
-  }
-  return [...seen.entries()].slice(0, 30);
-}
-"""
-
-
 class BrowserUnavailable(RuntimeError):
     pass
 
@@ -188,71 +163,11 @@ class Browser:
 
         return self.call(go)
 
-    def youtube_play(self, query: str | None, nth: int) -> str:
-        """Open YouTube (search results, or the home feed) and play the nth video."""
-
-        def go(page):
-            page.bring_to_front()
-            url = (
-                f"https://www.youtube.com/results?search_query={quote_plus(query)}"
-                if query
-                else "https://www.youtube.com/"
-            )
-            page.goto(url, wait_until="domcontentloaded", timeout=30_000)
-            videos: list = []
-            for _ in range(24):  # up to ~12 s for results to render
-                page.wait_for_timeout(500)
-                videos = page.evaluate(_YT_VIDEOS_JS)
-                if len(videos) >= nth:
-                    break
-                if not query and not videos and _ >= 6:
-                    break  # signed-out home feed is empty
-                if len(videos) and _ > 10:
-                    page.mouse.wheel(0, 1500)
-            if len(videos) < nth:
-                raise RuntimeError(f"only {len(videos)} videos on the page")
-            vid, title = videos[nth - 1]
-            page.goto(
-                f"https://www.youtube.com/watch?v={vid}",
-                wait_until="domcontentloaded",
-                timeout=30_000,
-            )
-            for _ in range(16):
-                page.wait_for_timeout(300)
-                real = page.title().removesuffix(" - YouTube").strip()
-                if real and real.lower() != "youtube" and not real.startswith("("):
-                    return real
-            return title or f"video {nth}"
-
-        return self.call(go, timeout=90)
-
     def has_page(self) -> bool:
         return self._ctx is not None
 
     def current_url(self) -> str:
         return self.call(lambda page: page.url, timeout=10)
-
-    def youtube_play_current(self, nth: int) -> str:
-        def go(page):
-            page.bring_to_front()
-            videos: list = []
-            for _ in range(16):
-                videos = page.evaluate(_YT_VIDEOS_JS)
-                if len(videos) >= nth:
-                    break
-                page.wait_for_timeout(500)
-            if len(videos) < nth:
-                raise RuntimeError(f"only {len(videos)} videos on the page")
-            vid, title = videos[nth - 1]
-            page.goto(
-                f"https://www.youtube.com/watch?v={vid}",
-                wait_until="domcontentloaded",
-                timeout=30_000,
-            )
-            page.wait_for_timeout(1500)
-            return page.title().removesuffix(" - YouTube").strip() or title
-
-        return self.call(go, timeout=60)
 
     def snapshot(self) -> dict:
         return self.call(lambda page: page.evaluate(_SNAPSHOT_JS))
