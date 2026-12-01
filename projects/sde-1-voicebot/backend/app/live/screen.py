@@ -453,23 +453,26 @@ Steps so far:
 {steps}
 
 Look carefully at the current screenshot and choose ONE next action. Reply JSON only:
-{{"thought": "<at most 12 words>", "action": "click|double_click|right_click|type|key|scroll|open_url|wait|done|ask", "target": "<for click/scroll/type: short description of the exact element, e.g. 'the YouTube search box'>", {points}, "text": "<for type>", "url": "<for open_url>", "keys": ["ctrl","l"], "steps": <scroll amount, + down / - up>, "say": "<for done/ask: one short sentence to the user>"}}
+{{"thought": "<at most 12 words; for numbered items: the real items in order>", "action": "click|double_click|right_click|type|key|scroll|open_url|wait|done|ask", "target": "<for click/scroll/type: short description of the exact element, e.g. 'the YouTube search box'>", {points}, "text": "<for type>", "url": "<for open_url>", "keys": ["ctrl","l"], "steps": <scroll amount, + down / - up>, "say": "<for done/ask: one short sentence to the user>"}}
 Include only the fields your action uses (leave out empty ones). Keep "thought" short: it costs time.
 Rules:
+- Do exactly the goal, then reply "done": never more (after a search, don't open a result; after opening something, don't start other things).
 - Never type numbers or facts you made up: use only what the goal gives you or what you can read on screen; if you lack them, reply "ask" or "done" saying so.
 - Never try to solve a CAPTCHA or "I'm not a robot" check (no clicking its box or images): reply "ask" so the user does it.
-- Numbered items ("2nd result", "third video") count only the real results of that list: skip ads, "Sponsored" items, AI summaries/overviews, Shorts or Mix shelves and side panels. If the item with that number is not visible yet, scroll down to find it; never pick a different one because it is visible.
+- Numbered items ("2nd result", "third video") count only the real results of that list: skip ads, "Sponsored" items, AI summaries/overviews, Shorts or Mix shelves and side panels. If the item with that number is not visible yet, scroll down to find it; never pick a different one because it is visible. In "thought", list the real items you see in order (skipping ads), and in "target" name the chosen one by its visible title.
 - If the page is blank or still loading, use "wait" (never open the same page again).
 - Only click elements you can actually see in the screenshot; never assume a button is there. Video players hide their controls while playing: to start a PAUSED video, click the middle of the picture. A video page that shows a picture, an ad or a progress bar is already playing: don't click the player (that pauses it).
 - Base every decision on what is actually visible now; if the last action didn't work, try something DIFFERENT (never repeat the same action).
 - Never type into a terminal window unless the goal is explicitly about the terminal. If the app you need isn't in front, bring it to the front first (click its window, or press "super", type its name and press Enter).
-- "type" clicks the field named in "target", then types "text" into it (one step; no separate click needed).
+- "type" clicks the field named in "target", then types "text" into it (one step; no separate click needed). Add "replace": true when the field already holds old text that must go (e.g. a search box with a previous query); never for documents.
 - New text (a note, a draft) goes into an EMPTY document or field. If the open document already has text in it, first open a new one (most editors: key ctrl+n, or their "+" new-tab button); never add to text that was already there.
+- A web address in the goal (like example.com) means go there with "open_url"; don't search for it on another site.
 - "open_url" opens a website in the user's default browser (use it to go to a site that isn't open yet).
 - To type into a field, use "type" with "target" = that field (add "\\n" at the end of "text" to press Enter).
 - Words like "2nd", "first" or "that one" refer to the screen as it was when the task started (step 1). Once your action has done the goal (e.g. after you clicked a video, its video page is now open), reply "done": never redo the goal on the new page.
 - Use "done" only when the CURRENT screenshot shows the goal achieved (or it is clearly impossible). "say" must describe only what you can read on this screenshot: never invent titles, names, numbers or results.
-- Use "ask" BEFORE anything irreversible or sensitive: sending a message/email/post, buying/paying, deleting, submitting forms, entering passwords or personal data."""
+- Use "ask" BEFORE anything irreversible, public or sensitive: sending a message/email/post, starring/liking/subscribing/following, buying/paying, deleting, submitting forms, entering passwords or personal data.
+- Don't skip ads, close pop-ups or change settings unless the goal needs it."""
 
 
 # The overlay worm (Electron polls /api/live/worm). x/y are screen pixels.
@@ -506,6 +509,19 @@ def wait_until_settled(max_wait: float = 8.0) -> None:
             prev = cur
     finally:
         desk.close()
+
+
+def show_window(hwnd: int) -> None:
+    """Bring an existing window forward (restored, maximised, on the agent's monitor if one is set)."""
+    from app.live import desktop_win as dw
+
+    if os.getenv("JARVIS_MONITOR", "").strip():
+        dw.move_window_to(
+            hwnd, dw.pick_monitor(dw.monitors(), os.getenv("JARVIS_MONITOR", ""))
+        )
+    else:
+        dw.restore_window(hwnd)
+    dw.bring_to_front(hwnd)
 
 
 def bring_new_window_here(
@@ -700,11 +716,33 @@ def _t_pause(seconds: float) -> None:
     time.sleep(seconds)
 
 
+# Signing in is the user's: never click a sign-in/log-in button or type a password or code.
+# (C7: the agent clicked GitHub's "Sign in" with the browser's saved details and set off a
+# GitHub Mobile 2FA request on the user's phone.)
+SIGN_IN = re.compile(
+    r"\b(sign[ -]?in|log[ -]?in|password|passcode|2fa|two[- ]factor|verification code|one[- ]time code|otp)\b",
+    re.I,
+)
+# Clicks whose effect is public, costly or destructive: ask first unless the user approved.
+CONSEQUENTIAL = re.compile(
+    r"\b(star|unstar|like|subscribe|follow|send|post|publish|tweet|comment|buy|purchase|pay|order|"
+    r"checkout|check out|delete|remove|submit|confirm|book|donate|install)\b",
+    re.I,
+)
+
+
 HUMAN_CHECK = re.compile(
     r"captcha|not a robot|i'?m not a robot|are you (a )?human|verify (that )?you('| a)re (a )?human|"
     r"human verification|bot check|unusual traffic",
     re.I,
 )
+
+
+def _same_step(a: str, b: str) -> bool:
+    """Two step descriptions are the same action if they differ only in the click point
+    ("type on 'the search bar' at (449,44) ..." vs "... at (453,44) ...")."""
+    strip = lambda d: re.sub(r" at \(\d+,\d+\)", "", d)  # noqa: E731
+    return strip(a) == strip(b)
 
 
 def _check_result(goal: str, image: bytes) -> str:
@@ -715,7 +753,8 @@ def _check_result(goal: str, image: bytes) -> str:
     prompt = (
         f"Goal: {goal}\nThis is the screen right after the click. Did it achieve the goal? "
         'If the screen shows a CAPTCHA / "I\'m not a robot", an error, a sign-in or consent page, '
-        "it did NOT. Reply JSON only: "
+        "it did NOT. An ad playing before the chosen video still counts as done "
+        "(say an ad plays first). Reply JSON only: "
         '{"done": true|false, "say": "<one short sentence for the user, only what is visible>"}'
     )
     try:
@@ -791,6 +830,24 @@ def computer_task(
                 continue
             kind = str(act.get("action", "")).lower()
             thought = str(act.get("thought", ""))[:160]
+            target_text = str(act.get("target") or "")
+            if kind not in {"done", "ask"} and SIGN_IN.search(
+                f"{target_text} {act.get('text') or ''}"
+            ):
+                log.info(f"[agent] stopped before signing in: {target_text}")
+                return (
+                    "This needs you to sign in. I don't sign in or enter passwords or codes for you: "
+                    "please sign in yourself, then ask me again.",
+                    None,
+                    steps,
+                )
+            if (
+                kind in {"click", "double_click"}
+                and CONSEQUENTIAL.search(target_text)
+                and target_text not in approved
+            ):
+                log.info(f"[agent] asking before: {target_text}")
+                return "", f"Should I click {target_text[:80]}?", steps
             if kind not in {"done", "ask"} and HUMAN_CHECK.search(
                 f"{act.get('target') or ''} {thought} {act.get('say') or ''}"
             ):
@@ -806,7 +863,9 @@ def computer_task(
             if kind in {"done", "ask"}:
                 log.info(f"[agent] {kind}: {act.get('say') or thought}")
             if kind == "done":
-                return str(act.get("say") or thought or "Done."), None, steps
+                # A second look at the same screen with a strict question: "done" was claimed on
+                # pages that showed otherwise ("repository starred" on a page it never starred).
+                return _check_result(goal, image), None, steps
             if kind == "ask":
                 return "", str(act.get("say") or thought or "Should I go ahead?"), steps
             x, y = point_of(act)
@@ -851,6 +910,10 @@ def computer_task(
                 if type_into:
                     text = str(act.get("text") or "")
                     _t_pause(0.3)  # let the field take focus
+                    if act.get("replace") is True:
+                        # The field's old text goes (a search box with the last query in it);
+                        # never the default, so a document is never wiped.
+                        desk.cmd(op="key", keys=["ctrl", "a"])
                     worm("type", text=text)
                     desk.cmd(op="type", text=text)
                     desc += f" then type {text!r}"
@@ -884,15 +947,16 @@ def computer_task(
                     continue
                 worm("open", text=url)
                 open_url(url)
+                wait_until_settled()  # don't look at a half-loaded page
                 desc = f"open {url}"
             elif kind == "wait":
                 desc = "wait"
             else:
                 steps.append(f"unknown action {kind!r}")
                 continue
-            if steps and steps[-1].split(" — ")[0] == desc:
+            if steps and _same_step(steps[-1].split(" — ")[0], desc):
                 repeats += 1
-                if repeats >= 2:
+                if repeats >= (4 if kind == "wait" else 2):
                     log.info(f"[agent] stuck repeating: {desc}")
                     return (
                         f"I'm stuck: I kept trying “{desc}” and nothing changed. Can you bring the right window to the front?",

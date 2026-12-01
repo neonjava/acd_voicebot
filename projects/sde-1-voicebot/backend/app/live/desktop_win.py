@@ -340,6 +340,11 @@ if sys.platform == "win32":
         """Before Jarvis opens something: the windows already there (with titles), and the one in front."""
         return window_titles(), foreground_window()
 
+    def restore_window(hwnd: int) -> None:
+        """Un-minimise a window (no-op when it is already shown)."""
+        if _user32.IsIconic(hwnd):
+            _user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+
     def bring_to_front(hwnd: int) -> None:
         """Raise a window above the others. Windows refuses SetForegroundWindow to a background
         process unless a key was just pressed, so tap Alt first (the usual workaround)."""

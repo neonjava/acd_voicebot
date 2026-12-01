@@ -367,11 +367,13 @@ def test_agent_type_with_target_clicks_the_field_then_types(monkeypatch):
     import time
 
     monkeypatch.setattr(time, "sleep", lambda s: None)
+    # "done" is now checked against the screen by a second model call
+    monkeypatch.setattr(screen, "_check_result", lambda goal, image: "checked")
     say, ask, steps = screen.computer_task("search kalyani song")
     assert [op for op, _ in desk.ops] == ["click", "type"] and desk.ops[1][
         1
     ] == "kalyani song\n"
-    assert say == "Searched." and "then type" in steps[0]
+    assert say == "checked" and "then type" in steps[0]
 
 
 def _solid_png(value: int) -> bytes:
@@ -506,6 +508,8 @@ def test_agent_refuses_non_website_urls(monkeypatch):
     monkeypatch.setattr(screen, "_crawl", lambda *a, **k: None)
     monkeypatch.setattr(screen, "worm", lambda *a, **k: None)
     monkeypatch.setattr(time, "sleep", lambda s: None)
+    # "done" is now checked against the screen by a second model call
+    monkeypatch.setattr(screen, "_check_result", lambda goal, image: "checked")
     _say, _ask, steps = screen.computer_task("check ram")
     assert opened == [] and "only for real websites" in steps[0]
 
@@ -621,3 +625,112 @@ def test_agent_stops_at_a_captcha_instead_of_clicking_it(monkeypatch):
     monkeypatch.setattr(time, "sleep", lambda s: None)
     say, _ask, _steps = screen.computer_task("search google for python")
     assert desk.ops == [] and "CAPTCHA" in say
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows windows")
+def test_open_switches_to_an_app_that_is_already_open(monkeypatch):
+    from app.live import desktop_win as dw
+
+    b = brain.Brain.__new__(brain.Brain)
+    b.last_app, b._sid, b._tid = {}, "s", "t"
+    shown, started = [], []
+    monkeypatch.setattr(brain, "site_url", lambda name: None)
+    monkeypatch.setattr(dw, "app_windows", lambda: {101, 202})
+    monkeypatch.setattr(
+        dw,
+        "window_info",
+        lambda h: ("*hello - Notepad", "Notepad.exe") if h == 202 else ("x", "zen.exe"),
+    )
+    monkeypatch.setattr(screen, "show_window", shown.append)
+    monkeypatch.setattr(brain.os, "startfile", started.append, raising=False)
+    r = b._open("notepad")
+    assert shown == [202] and started == [] and "Switched" in r.answer
+
+
+def test_same_step_ignores_small_click_point_differences():
+    a = "type on 'the YouTube search bar' at (449,44) then type 'arijit singh'"
+    b = "type on 'the YouTube search bar' at (453,44) then type 'arijit singh'"
+    assert screen._same_step(a, b)
+    assert not screen._same_step(
+        a, "type on 'the search bar' at (449,44) then type 'lofi'"
+    )
+
+
+def test_agent_clears_a_field_only_when_asked_to_replace(monkeypatch):
+    import time
+
+    desk = _FakeDesk()
+    step = {
+        "action": "type",
+        "target": "the search box",
+        "text": "arijit singh\n",
+        "point_2d": [450, 40],
+        "replace": True,
+    }
+    replies = iter(
+        [json.dumps(step), json.dumps({"action": "done", "say": "Searched."})]
+    )
+    monkeypatch.setattr(screen, "COORDS", "norm1000")
+    monkeypatch.setattr(screen, "GROUND", False)
+    monkeypatch.setattr(screen, "Desktop", lambda: desk)
+    monkeypatch.setattr(screen, "_vlm", lambda *a, **k: next(replies))
+    monkeypatch.setattr(screen, "_crawl", lambda *a, **k: None)
+    monkeypatch.setattr(screen, "worm", lambda *a, **k: None)
+    monkeypatch.setattr(screen, "_t_pause", lambda s: None)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    # "done" is now checked against the screen by a second model call
+    monkeypatch.setattr(screen, "_check_result", lambda goal, image: "checked")
+    screen.computer_task("search arijit singh")
+    assert [op for op, _ in desk.ops] == ["click", "key", "type"]
+
+
+def test_done_claim_is_checked_against_the_screen(monkeypatch):
+    import time
+
+    desk = _FakeDesk()
+    checked = []
+    monkeypatch.setattr(screen, "Desktop", lambda: desk)
+    monkeypatch.setattr(
+        screen,
+        "_vlm",
+        lambda *a, **k: json.dumps({"action": "done", "say": "Starred."}),
+    )
+    monkeypatch.setattr(
+        screen,
+        "_check_result",
+        lambda goal, image: (
+            checked.append(goal) or "The repo is not starred. I stopped there."
+        ),
+    )
+    monkeypatch.setattr(screen, "worm", lambda *a, **k: None)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    say, _ask, _steps = screen.computer_task("star the fastapi repo")
+    assert checked == ["star the fastapi repo"] and "not starred" in say
+
+
+def _run_one_step(monkeypatch, step, approved=""):
+    import time
+
+    desk = _FakeDesk()
+    monkeypatch.setattr(screen, "Desktop", lambda: desk)
+    monkeypatch.setattr(screen, "_vlm", lambda *a, **k: json.dumps(step))
+    monkeypatch.setattr(screen, "_crawl", lambda *a, **k: None)
+    monkeypatch.setattr(screen, "worm", lambda *a, **k: None)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    return desk, screen.computer_task("star the fastapi repo", approved=approved)
+
+
+def test_agent_never_clicks_sign_in(monkeypatch):
+    step = {
+        "action": "click",
+        "target": "the green Sign in button",
+        "point_2d": [500, 400],
+    }
+    desk, (say, ask, _steps) = _run_one_step(monkeypatch, step)
+    assert desk.ops == [] and "sign in yourself" in say and ask is None
+
+
+def test_agent_asks_before_a_consequential_click(monkeypatch):
+    step = {"action": "click", "target": "the Star button", "point_2d": [860, 240]}
+    desk, (say, ask, _steps) = _run_one_step(monkeypatch, step)
+    assert desk.ops == [] and ask == "Should I click the Star button?"

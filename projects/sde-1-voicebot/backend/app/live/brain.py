@@ -295,6 +295,31 @@ OS_NAMES = frozenset(
 )
 
 
+def _app_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _existing_app_window(target: str) -> int | None:
+    """A window of the app ``target`` names that is already open (matched on the program's file
+    name, e.g. "notepad" -> Notepad.exe, "calculator" -> CalculatorApp.exe), or None."""
+    key = _app_key(target)
+    alias = _app_key(Path(WIN_APP_ALIASES.get(target.lower().strip(), "")).stem)
+    if not key:
+        return None
+    from app.live import desktop_win as dw
+
+    for hwnd in sorted(dw.app_windows()):
+        _title, exe = dw.window_info(hwnd)
+        stem = _app_key(Path(exe).stem)
+        if stem and (
+            stem == key
+            or (alias and stem == alias)
+            or (len(key) >= 4 and stem.startswith(key))
+        ):
+            return hwnd
+    return None
+
+
 def _domain_exists(host: str) -> bool:
     import socket
 
@@ -591,6 +616,8 @@ Output format: ONE flat JSON object with an "intent" key plus that intent's fiel
 "fix the error in my terminal" -> {{"intent": "linux_command", "goal": "fix the error shown in the terminal"}}
 "what's on my screen?" -> {{"intent": "screen_question"}}
 "in my screen youtube is open, play the gta 6 cheats video" -> {{"intent": "computer_task", "goal": "play the GTA 6 cheats video on the YouTube page on screen"}}
+"next video" / "pause it" while a video plays -> {{"intent": "computer_task", "goal": "play the next video"}} (or "pause the video")
+"open wikipedia and then go to example.com" -> {{"intent": "browser_task", "goal": "open wikipedia, then go to example.com", "site": "wikipedia"}}
 "play the 2nd song" -> {{"intent": "youtube_play", "query": null, "nth": 2, "current_tab": true}}
 "fix this error in my code" -> {{"intent": "fix_code"}}
 "what is the capital of france" -> {{"intent": "chat"}}
@@ -928,11 +955,18 @@ JSON:"""
             self.last_app[self._sid] = "browser"
             return self._say(f"Opened {title or target}.", spoken=f"Opening {target}.")
         if IS_WIN:
+            from app.live import desktop_win as dw
+
+            existing = _existing_app_window(target)
+            if existing:
+                # Already open: switch to it instead of starting another copy (tests left
+                # 12 Notepad windows behind, one per "open notepad").
+                screen.show_window(existing)
+                self.last_app[self._sid] = target.lower()
+                return self._say(f"Switched to {target}.")
             app = _find_windows_app(target)
             if app:
                 try:
-                    from app.live import desktop_win as dw
-
                     before = dw.window_snapshot()
                     os.startfile(app)  # noqa: S606 - a Start Menu shortcut or a fixed built-in
                     screen.bring_new_window_here(
