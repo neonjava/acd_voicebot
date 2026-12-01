@@ -1,12 +1,16 @@
 """Voice activity detection: deterministic energy mock and real Silero VAD."""
 
 import array
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite
 from typing import Protocol
 
 from app.contracts.audio import AudioChunk
+
+# Chunks whose energy is remembered (about 40 s of 20 ms chunks).
+_ENERGY_CACHE_SIZE = 2048
 
 
 @dataclass(frozen=True)
@@ -84,12 +88,21 @@ class MockVAD:
         return spans
 
     def _is_speech(self, chunk: AudioChunk) -> bool:
-        samples = len(chunk.pcm) // 2
-        energy = sum(
-            abs(int.from_bytes(chunk.pcm[i : i + 2], "little", signed=True))
-            for i in range(0, len(chunk.pcm), 2)
-        ) / (samples * 32768)
-        return energy >= self.threshold
+        # The pipeline asks about the same chunks again while a speech run
+        # grows, so remember the last answers (bounded) instead of re-reading
+        # every sample of the window for each new chunk.
+        key = (chunk.session_id, chunk.sequence_id, chunk.start_ms)
+        cache = self.__dict__.setdefault("_energy_cache", {})
+        if key not in cache:
+            samples = array.array("h")
+            samples.frombytes(chunk.pcm[: len(chunk.pcm) // 2 * 2])
+            if sys.byteorder == "big":
+                samples.byteswap()  # PCM is little-endian
+            count = max(len(samples), 1)
+            cache[key] = sum(map(abs, samples)) / (count * 32768)
+            if len(cache) > _ENERGY_CACHE_SIZE:
+                del cache[next(iter(cache))]
+        return cache[key] >= self.threshold
 
 
 class SileroVAD(MockVAD):

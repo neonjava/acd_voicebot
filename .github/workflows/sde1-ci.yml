@@ -53,3 +53,25 @@ jobs:
         if: steps.frontend.outputs.present == 'true'
       - run: npm run build
         if: steps.frontend.outputs.present == 'true'
+
+  extension:
+    name: Browser extension tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/sde-1-voicebot/extension
+    steps:
+      - uses: actions/checkout@v7
+      - name: Detect extension package
+        id: extension
+        run: echo "present=$([ -f package.json ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        if: steps.extension.outputs.present == 'true'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: projects/sde-1-voicebot/extension/package-lock.json
+      - run: npm ci
+        if: steps.extension.outputs.present == 'true'
+      - run: npm test
+        if: steps.extension.outputs.present == 'true'
