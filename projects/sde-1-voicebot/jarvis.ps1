@@ -113,6 +113,8 @@ $env:JARVIS_BACKEND_PYTHON = $Py  # Electron's sidecar runs this instead of `uv 
 $env:JARVIS_BACKEND_LOG = Join-Path $LogDir 'backend.log'  # what Jarvis heard, chose and did
 
 if ($NoUI) {
+  # The same token as with the UI, so the extension bridge and scripted tests can authenticate.
+  $env:VOICEBOT_LAUNCH_TOKEN = $env:JARVIS_TOKEN
   Say "Backend on http://127.0.0.1:8000 (Ctrl+C to stop)"
   Push-Location (Join-Path $Here 'backend'); try { & $Py -m app } finally { Pop-Location }
   exit
